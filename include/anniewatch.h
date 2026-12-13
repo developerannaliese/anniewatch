@@ -59,8 +59,14 @@ enum Level { DEBUG = 0, INFO = 1, WARN = 2, ERROR = 3, FATAL = 4 };
 using Context = std::vector<std::pair<std::string, std::string>>;
 
 inline const char* level_str(Level l) {
-    const char* names[] = {"DEBUG", "INFO", "WARN", "ERROR", "FATAL"};
-    return (l >= 0 && l <= 4) ? names[l] : "?";
+    switch (l) {
+        case DEBUG: return "DEBUG";
+        case INFO:  return "INFO";
+        case WARN:  return "WARN";
+        case ERROR: return "ERROR";
+        case FATAL: return "FATAL";
+    }
+    return "?";
 }
 
 struct Entry {
@@ -285,6 +291,25 @@ struct ZScore {
     int samples() const { return (int)w.size(); }
 };
 
+inline std::string json_escape(const std::string& s) {
+    std::string o; o.reserve(s.size());
+    for (char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8]; snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)c);
+                    o += buf;
+                } else { o += c; }
+        }
+    }
+    return o;
+}
+
 } // namespace detail
 
 // =====================================================================
@@ -296,7 +321,7 @@ class Engine {
     detail::Ring<Entry> ring;
 
     // Minute buckets
-    std::map<time_t, int> err_min, tot_min;
+    std::map<time_t, int> err_min;
 
     // Groups
     std::unordered_map<std::string, ErrorGroup> groups;
@@ -334,6 +359,41 @@ class Engine {
 
     time_t to_min(time_t t) const { return t - (t % 60); }
 
+    int compute_health() const {
+        double p = 0;
+        double rate = (n_total > 0) ? (double)n_err / n_total : 0;
+        if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
+        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
+        for (auto it = groups.begin(); it != groups.end(); ++it)
+            if (it->second.trending) p += 5;
+        return std::max(0, std::min(100, (int)(100 - p)));
+    }
+
+    static std::string esc_persist(const std::string& s) {
+        std::string o; o.reserve(s.size());
+        for (char c : s) {
+            if (c == '\x01') o += "\x01\x01";
+            else if (c == '\n') o += "\x01n";
+            else o += c;
+        }
+        return o;
+    }
+
+    static std::string unesc_persist(const std::string& s) {
+        std::string o; o.reserve(s.size());
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] == '\x01' && i + 1 < s.size()) {
+                i++;
+                if (s[i] == '\x01') o += '\x01';
+                else if (s[i] == 'n') o += '\n';
+                else { o += '\x01'; o += s[i]; }
+            } else {
+                o += s[i];
+            }
+        }
+        return o;
+    }
+
     void do_group(const Entry& e) {
         auto& g = groups[e.signature];
         if (!g.count) { g.signature = e.signature; g.sample = e.message; g.first_seen = e.timestamp; g.worst = e.level; }
@@ -358,12 +418,7 @@ class Engine {
         fp.z_score = last_z;
         fp.errors_per_min = err_min.count(to_min(e.timestamp)) ? err_min[to_min(e.timestamp)] : 0;
 
-        // Health at this moment
-        double rate = (n_total > 0) ? (double)n_err / n_total : 0;
-        double p = 0;
-        if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
-        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
-        fp.health = std::max(0, std::min(100, (int)(100 - p)));
+        fp.health = compute_health();
 
         // Grab last 20 entries
         int want = 20;
@@ -410,7 +465,6 @@ class Engine {
         // Prune old buckets
         time_t old = m - 7200;
         while (!err_min.empty() && err_min.begin()->first < old) err_min.erase(err_min.begin());
-        while (!tot_min.empty() && tot_min.begin()->first < old) tot_min.erase(tot_min.begin());
     }
 
     void do_correlate(const Entry& e) {
@@ -492,8 +546,6 @@ class Engine {
             case DEBUG: n_debug++; break;
         }
 
-        tot_min[to_min(e.timestamp)]++;
-
         if (e.level >= WARN) { do_group(e); do_correlate(e); do_escalation(e, pending); }
         if (e.level >= ERROR) do_anomaly(e, pending);
 
@@ -551,13 +603,7 @@ public:
     int health() {
         std::lock_guard<std::mutex> lk(mx);
         do_trends();
-        double p = 0;
-        double rate = (n_total > 0) ? (double)n_err / n_total : 0;
-        if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
-        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
-        for (auto it = groups.begin(); it != groups.end(); ++it)
-            if (it->second.trending) p += 5;
-        return std::max(0, std::min(100, (int)(100 - p)));
+        return compute_health();
     }
 
     bool is_anomaly() const {
@@ -662,12 +708,7 @@ public:
         std::sort(r.correlations.begin(), r.correlations.end(),
                   [](const Correlation& a, const Correlation& b) { return a.confidence > b.confidence; });
 
-        // Health
-        double p = 0;
-        if (r.error_rate > 0.10) p += 40; else if (r.error_rate > 0.05) p += 20; else if (r.error_rate > 0.01) p += 10;
-        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
-        for (auto& a : r.anomalies) p += a.score * 10;
-        r.health = std::max(0, std::min(100, (int)(100 - p)));
+        r.health = compute_health();
         r.fingerprints = fingerprints;
 
         return r;
@@ -687,31 +728,6 @@ public:
 
     void on_log(std::function<void(const Entry&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_entry = fn; }
     void on_spike(std::function<void(const Anomaly&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_anomaly = fn; }
-
-    static std::string esc_persist(const std::string& s) {
-        std::string o; o.reserve(s.size());
-        for (char c : s) {
-            if (c == '\x01') { o += "\x01\x01"; }
-            else if (c == '\n') { o += "\x01n"; }
-            else { o += c; }
-        }
-        return o;
-    }
-
-    static std::string unesc_persist(const std::string& s) {
-        std::string o; o.reserve(s.size());
-        for (size_t i = 0; i < s.size(); i++) {
-            if (s[i] == '\x01' && i + 1 < s.size()) {
-                i++;
-                if (s[i] == '\x01') o += '\x01';
-                else if (s[i] == 'n') o += '\n';
-                else { o += '\x01'; o += s[i]; }
-            } else {
-                o += s[i];
-            }
-        }
-        return o;
-    }
 
     bool save(const std::string& path) const {
         std::lock_guard<std::mutex> lk(mx);
@@ -779,7 +795,7 @@ public:
     void reset() {
         std::lock_guard<std::mutex> lk(mx);
         ring = detail::Ring<Entry>(ring.capacity());
-        err_min.clear(); tot_min.clear(); groups.clear();
+        err_min.clear(); groups.clear();
         co.clear(); sig_n.clear(); recent_sigs.clear(); sig_worst.clear();
         n_total = n_err = n_warn = n_info = n_debug = 0;
         t_first = t_last = 0; last_z = 0; last_fingerprint = 0;
@@ -795,24 +811,7 @@ public:
 // --- Report::json() ---------------------------------------------------
 
 inline std::string Report::json() const {
-    auto esc = [](const std::string& s) {
-        std::string o; o.reserve(s.size());
-        for (char c : s) {
-            switch (c) {
-                case '"': o += "\\\""; break;
-                case '\\': o += "\\\\"; break;
-                case '\n': o += "\\n"; break;
-                case '\r': o += "\\r"; break;
-                case '\t': o += "\\t"; break;
-                default:
-                    if (c < 0x20) {
-                        char buf[8]; snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)c);
-                        o += buf;
-                    } else { o += c; }
-            }
-        }
-        return o;
-    };
+    auto esc = detail::json_escape;
     std::ostringstream j;
     j << std::fixed << std::setprecision(2);
     j << "{\"health\":" << health << ",\"total\":" << total << ",\"errors\":" << errors
@@ -856,23 +855,23 @@ inline void capture(const std::exception& ex, const Context& c = {},
                     const char* f = nullptr, int ln = 0) { detail::g().capture(ex, c, f, ln); }
 
 // ASK
-inline Report audit(int n = 10)                          { return detail::g().audit(n); }
-inline int health()                                       { return detail::g().health(); }
-inline bool is_anomaly()                                  { return detail::g().is_anomaly(); }
-inline std::vector<Fingerprint> fingerprints()            { return detail::g().get_fingerprints(); }
-inline std::vector<Entry> errors(int s = 600)             { return detail::g().errors(s); }
-inline std::vector<Entry> search(const std::string& q, int s = 3600) { return detail::g().search(q, s); }
+inline Report audit(int n = 10)                            { return detail::g().audit(n); }
+inline int health()                                        { return detail::g().health(); }
+inline bool is_anomaly()                                   { return detail::g().is_anomaly(); }
+inline std::vector<Fingerprint> fingerprints()             { return detail::g().get_fingerprints(); }
+inline std::vector<Entry> errors(int s = 600)              { return detail::g().errors(s); }
+inline std::vector<Entry> search(const std::string& q, int s = 3600)                      { return detail::g().search(q, s); }
+inline std::vector<Entry> search(const std::string& k, const std::string& v, int s = 3600) { return detail::g().search(k, v, s); }
+inline std::vector<TimePoint> timeseries(int w = 60, int s = 3600)                         { return detail::g().timeseries(w, s); }
 
 // CONFIGURE
-inline void sink(const std::string& p, Level l = WARN)   { detail::g().sink(p, l); }
-inline void stop_sink()                                   { detail::g().stop_sink(); }
-inline void on_log(std::function<void(const Entry&)> fn)  { detail::g().on_log(fn); }
+inline void sink(const std::string& p, Level l = WARN)    { detail::g().sink(p, l); }
+inline void stop_sink()                                    { detail::g().stop_sink(); }
+inline void on_log(std::function<void(const Entry&)> fn)   { detail::g().on_log(fn); }
 inline void on_spike(std::function<void(const Anomaly&)> fn) { detail::g().on_spike(fn); }
-inline bool save(const std::string& p)                    { return detail::g().save(p); }
-inline bool load(const std::string& p)                    { return detail::g().load(p); }
-inline void reset()                                       { detail::g().reset(); }
-inline std::vector<TimePoint> timeseries(int w = 60, int s = 3600) { return detail::g().timeseries(w, s); }
-inline std::vector<Entry> search(const std::string& k, const std::string& v, int s = 3600) { return detail::g().search(k, v, s); }
+inline bool save(const std::string& p)                     { return detail::g().save(p); }
+inline bool load(const std::string& p)                     { return detail::g().load(p); }
+inline void reset()                                        { detail::g().reset(); }
 
 // Separate instance
 inline Engine create(int buf = 50000)                     { return Engine(buf); }

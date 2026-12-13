@@ -1161,21 +1161,16 @@ int main() {
         C(e.errors(600).empty());
     } OK
 
-    T("Persist escape/unescape roundtrip") {
-        // Test the static escape methods directly
-        std::string orig = "has\nnewline\x01""soh\x01\x01""double";
-        std::string escaped = annie::Engine::esc_persist(orig);
-        std::string unescaped = annie::Engine::unesc_persist(escaped);
-        C(unescaped == orig);
-    } OK
-
-    T("Unescape unknown escape sequence") {
-        // Test unknown escape: \x01 followed by something other than \x01 or 'n'
-        std::string input = "abc\x01Xdef";
-        std::string result = annie::Engine::unesc_persist(input);
-        // Should produce: abc + \x01 + X + def
-        C(result.find('\x01') != std::string::npos);
-        C(result.find('X') != std::string::npos);
+    T("Persist escape roundtrip with SOH bytes") {
+        annie::Engine e;
+        std::string tricky = "has\nnewline\x01soh";
+        e.log(annie::ERROR, tricky);
+        e.save("/tmp/aw_soh.dat");
+        annie::Engine e2;
+        e2.load("/tmp/aw_soh.dat");
+        auto errs = e2.errors(99999);
+        C(errs.size() == 1);
+        C(errs[0].message == tricky);
     } OK
 
     T("Correlate prunes old sigs") {
