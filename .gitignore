@@ -1,0 +1,8 @@
+build/
+*.o
+*.out
+examples/example
+tests/test
+.DS_Store
+*.dat
+*.log
