@@ -1,8 +1,15 @@
 build/
 *.o
 *.out
+*.gcov
+*.gcda
+*.gcno
+*.profraw
+*.profdata
 examples/example
 tests/test
+tests/test_cov
+benchmarks/bench
 .DS_Store
 *.dat
 *.log

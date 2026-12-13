@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        compiler: [g++, clang++]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tests
+        # Note: -Werror is omitted because the header produces warnings under
+        # -Wall -Wextra (e.g. signed/unsigned comparison on enum values) and
+        # the policy is to not modify the header file.
+        run: |
+          ${{ matrix.compiler }} -std=c++17 -O2 -Wall -Wextra -pthread \
+            -o test tests/test.cpp
+
+      - name: Run tests
+        run: ./test
+
+      - name: Build example
+        run: |
+          ${{ matrix.compiler }} -std=c++17 -O2 -Wall -Wextra -pthread \
+            -o example examples/example.cpp
+
+      - name: Run example
+        run: ./example
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build with coverage
+        run: |
+          g++ -std=c++17 --coverage -pthread -o test_cov tests/test.cpp
+
+      - name: Run tests for coverage
+        run: ./test_cov
+
+      - name: Check coverage
+        run: |
+          COV=$(gcov test_cov-test.gcno 2>&1 | grep -A1 "anniewatch.h" | grep "Lines" | grep -oP '\d+\.\d+')
+          echo "Coverage: ${COV}%"
+          if (( $(echo "$COV < 90" | bc -l) )); then
+            echo "Coverage below 90%!"
+            exit 1
+          fi

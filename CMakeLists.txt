@@ -24,5 +24,9 @@ add_executable(anniewatch_test tests/test.cpp)
 target_link_libraries(anniewatch_test PRIVATE anniewatch)
 add_test(NAME anniewatch_test COMMAND anniewatch_test)
 
+# Benchmarks
+add_executable(anniewatch_bench benchmarks/bench.cpp)
+target_link_libraries(anniewatch_bench PRIVATE anniewatch)
+
 # Install
 install(FILES include/anniewatch.h DESTINATION include)
