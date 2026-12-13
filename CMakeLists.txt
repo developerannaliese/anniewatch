@@ -1,25 +1,28 @@
 cmake_minimum_required(VERSION 3.14)
-project(blipwatch VERSION 1.0.0 LANGUAGES CXX)
+project(anniewatch VERSION 1.0.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+find_package(Threads REQUIRED)
+
 # Header-only library
-add_library(blipwatch INTERFACE)
-target_include_directories(blipwatch INTERFACE
+add_library(anniewatch INTERFACE)
+target_include_directories(anniewatch INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
+target_link_libraries(anniewatch INTERFACE Threads::Threads)
 
 # Example
-add_executable(blipwatch_example examples/example.cpp)
-target_link_libraries(blipwatch_example PRIVATE blipwatch)
+add_executable(anniewatch_example examples/example.cpp)
+target_link_libraries(anniewatch_example PRIVATE anniewatch)
 
 # Tests
-add_executable(blipwatch_test tests/test.cpp)
-target_link_libraries(blipwatch_test PRIVATE blipwatch)
 enable_testing()
-add_test(NAME blipwatch_test COMMAND blipwatch_test)
+add_executable(anniewatch_test tests/test.cpp)
+target_link_libraries(anniewatch_test PRIVATE anniewatch)
+add_test(NAME anniewatch_test COMMAND anniewatch_test)
 
 # Install
-install(FILES include/blipwatch.h DESTINATION include)
+install(FILES include/anniewatch.h DESTINATION include)

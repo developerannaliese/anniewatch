@@ -1,31 +1,31 @@
 /*
- * blipwatch.h — Embeddable log intelligence for C++
+ * anniewatch.h — Embeddable log intelligence for C++
  * Version 1.0
  *
  * One header. Zero dependencies. Drop in and go.
  *
  * LOG:
- *   blip::log(blip::ERROR, "db timeout");
- *   blip::log(blip::ERROR, "db timeout", {{"host","db-01"}});
- *   blip::capture(ex);
+ *   annie::log(annie::ERROR, "db timeout");
+ *   annie::log(annie::ERROR, "db timeout", {{"host","db-01"}});
+ *   annie::capture(ex);
  *
  * ASK:
- *   blip::audit()        → full report
- *   blip::health()       → 0-100 score
- *   blip::is_anomaly()   → bool
- *   blip::errors(600)    → errors in last 10min
- *   blip::search("db")   → find matching entries
+ *   annie::audit()        → full report
+ *   annie::health()       → 0-100 score
+ *   annie::is_anomaly()   → bool
+ *   annie::errors(600)    → errors in last 10min
+ *   annie::search("db")   → find matching entries
  *
  * CONFIGURE:
- *   blip::sink("app.log")       → auto-write to file
- *   blip::on_spike(callback)    → alert on anomalies
- *   blip::save("state.dat")     → persist / restore
+ *   annie::sink("app.log")       → auto-write to file
+ *   annie::on_spike(callback)    → alert on anomalies
+ *   annie::save("state.dat")     → persist / restore
  *
- * MIT License — github.com/blipwatch/blipwatch
+ * MIT License — github.com/developerannaliese/anniewatch
  */
 
-#ifndef BLIPWATCH_H
-#define BLIPWATCH_H
+#ifndef ANNIEWATCH_H
+#define ANNIEWATCH_H
 
 #include <string>
 #include <vector>
@@ -48,7 +48,7 @@
 #include <cxxabi.h>
 #endif
 
-namespace blip {
+namespace annie {
 
 // =====================================================================
 //  PUBLIC TYPES
@@ -173,7 +173,7 @@ inline std::string normalize(const std::string& m) {
             o += "<JSON>"; continue;
         }
         // URLs
-        if (i + 8 < n && (m.substr(i, 7) == "http://" || m.substr(i, 8) == "https://")) {
+        if (i + 8 < n && (m.compare(i, 7, "http://") == 0 || m.compare(i, 8, "https://") == 0)) {
             o += "<URL>";
             while (i < n && m[i] != ' ' && m[i] != '"' && m[i] != '\'') i++;
             continue;
@@ -244,7 +244,7 @@ class Ring {
     std::vector<T> b;
     int h = 0, c = 0, cap;
 public:
-    Ring(int n = 50000) : cap(n) { b.resize(n); }
+    Ring(int n = 50000) : cap(std::max(n, 1)) { b.resize(cap); }
     void push(const T& v) { b[h] = v; h = (h + 1) % cap; if (c < cap) c++; }
     int count() const { return c; }
     int capacity() const { return cap; }
@@ -349,7 +349,7 @@ class Engine {
 
     void take_fingerprint(const std::string& trigger, const Entry& e) {
         // Rate-limit fingerprints
-        if (e.timestamp - last_fingerprint < fingerprint_cooldown) return;
+        if (last_fingerprint != 0 && e.timestamp - last_fingerprint < fingerprint_cooldown) return;
         last_fingerprint = e.timestamp;
 
         Fingerprint fp;
@@ -385,7 +385,13 @@ class Engine {
             fingerprints.erase(fingerprints.begin());
     }
 
-    void do_anomaly(const Entry& e) {
+    struct PendingCallbacks {
+        bool has_entry = false;
+        Entry entry;
+        std::vector<Anomaly> anomalies;
+    };
+
+    void do_anomaly(const Entry& e, PendingCallbacks& pending) {
         time_t m = to_min(e.timestamp);
         err_min[m]++;
         time_t prev = m - 60;
@@ -398,7 +404,7 @@ class Engine {
                 std::ostringstream d; d << "Error spike: " << err_min[m] << "/min (z=" << std::fixed << std::setprecision(1) << last_z << ")";
                 a.description = d.str();
                 take_fingerprint(a.description, e);
-                if (cb_anomaly) cb_anomaly(a);
+                pending.anomalies.push_back(a);
             }
         }
         // Prune old buckets
@@ -417,7 +423,7 @@ class Engine {
         sig_n[e.signature]++;
     }
 
-    void do_escalation(const Entry& e) {
+    void do_escalation(const Entry& e, PendingCallbacks& pending) {
         auto it = sig_worst.find(e.signature);
         if (it == sig_worst.end()) { sig_worst[e.signature] = e.level; return; }
         if (e.level > it->second) {
@@ -425,7 +431,7 @@ class Engine {
                 Anomaly a; a.type = "escalation"; a.score = 0.7; a.at = e.timestamp;
                 a.description = std::string(level_str(it->second)) + " → " + level_str(e.level) + ": " + e.message;
                 take_fingerprint(a.description, e);
-                if (cb_anomaly) cb_anomaly(a);
+                pending.anomalies.push_back(a);
             }
             it->second = e.level;
         }
@@ -433,7 +439,14 @@ class Engine {
 
     void do_sink(const Entry& e) {
         if (!sink_f.is_open() || e.level < sink_lvl) return;
-        char ts[32]; struct tm* tm = localtime(&e.timestamp);
+        struct tm tm_buf;
+#ifdef _WIN32
+        localtime_s(&tm_buf, &e.timestamp);
+#else
+        localtime_r(&e.timestamp, &tm_buf);
+#endif
+        struct tm* tm = &tm_buf;
+        char ts[32];
         strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", tm);
         sink_f << "[" << ts << "] [" << level_str(e.level) << "] " << e.message;
         if (!e.file.empty()) sink_f << " (" << e.file << ":" << e.line << ")";
@@ -444,13 +457,17 @@ class Engine {
 
     void do_trends() {
         time_t now = std::time(nullptr), r5 = now - 300, r10 = now - 600;
+        std::unordered_map<std::string, std::pair<int,int>> counts; // recent, previous
+        ring.each([&](const Entry& e) {
+            if (e.level < WARN) return;
+            if (e.timestamp >= r5) counts[e.signature].first++;
+            else if (e.timestamp >= r10) counts[e.signature].second++;
+        });
         for (auto it = groups.begin(); it != groups.end(); ++it) {
             auto& g = it->second;
-            int rc = 0, pc = 0;
-            ring.each([&](const Entry& e) {
-                if (e.signature != it->first || e.level < WARN) return;
-                if (e.timestamp >= r5) rc++; else if (e.timestamp >= r10) pc++;
-            });
+            auto ci = counts.find(it->first);
+            int rc = ci != counts.end() ? ci->second.first : 0;
+            int pc = ci != counts.end() ? ci->second.second : 0;
             g.recent = rc; g.previous = pc;
             g.trending = (rc > pc * 1.5 && rc >= 3);
             g.rate = rc / 5.0;
@@ -461,7 +478,8 @@ class Engine {
         }
     }
 
-    void ingest_locked(Entry& e) {
+    PendingCallbacks ingest_locked(Entry& e) {
+        PendingCallbacks pending;
         ring.push(e);
         n_total++;
         if (!t_first) t_first = e.timestamp;
@@ -476,40 +494,56 @@ class Engine {
 
         tot_min[to_min(e.timestamp)]++;
 
-        if (e.level >= WARN) { do_group(e); do_correlate(e); do_escalation(e); }
-        if (e.level >= ERROR) do_anomaly(e);
+        if (e.level >= WARN) { do_group(e); do_correlate(e); do_escalation(e, pending); }
+        if (e.level >= ERROR) do_anomaly(e, pending);
 
         do_sink(e);
-        if (cb_entry) cb_entry(e);
+        if (cb_entry) { pending.has_entry = true; pending.entry = e; }
+        return pending;
+    }
+
+    void fire_callbacks(PendingCallbacks& pending) {
+        if (pending.has_entry && cb_entry) cb_entry(pending.entry);
+        for (auto& a : pending.anomalies) if (cb_anomaly) cb_anomaly(a);
     }
 
 public:
     Engine(int buf = 50000) : ring(buf) {}
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
 
     // ── LOG ──────────────────────────────────────────────────
 
     void log(Level lvl, const std::string& msg, const Context& ctx = {},
              const char* file = nullptr, int line = 0) {
-        std::lock_guard<std::mutex> lk(mx);
-        Entry e;
-        e.level = lvl; e.message = msg; e.ctx = ctx;
-        e.signature = detail::normalize(msg);
-        e.timestamp = std::time(nullptr);
-        if (file) { e.file = file; e.line = line; }
-        ingest_locked(e);
+        PendingCallbacks pending;
+        {
+            std::lock_guard<std::mutex> lk(mx);
+            Entry e;
+            e.level = lvl; e.message = msg; e.ctx = ctx;
+            e.signature = detail::normalize(msg);
+            e.timestamp = std::time(nullptr);
+            if (file) { e.file = file; e.line = line; }
+            pending = ingest_locked(e);
+        }
+        fire_callbacks(pending);
     }
 
     void capture(const std::exception& ex, const Context& ctx = {},
                  const char* file = nullptr, int line = 0) {
-        std::lock_guard<std::mutex> lk(mx);
-        Entry e;
-        e.level = ERROR;
-        e.message = ex.what();
-        e.error_type = detail::demangle(typeid(ex).name());
-        e.signature = e.error_type + ": " + detail::normalize(ex.what());
-        e.ctx = ctx; e.timestamp = std::time(nullptr);
-        if (file) { e.file = file; e.line = line; }
-        ingest_locked(e);
+        PendingCallbacks pending;
+        {
+            std::lock_guard<std::mutex> lk(mx);
+            Entry e;
+            e.level = ERROR;
+            e.message = ex.what();
+            e.error_type = detail::demangle(typeid(ex).name());
+            e.signature = e.error_type + ": " + detail::normalize(ex.what());
+            e.ctx = ctx; e.timestamp = std::time(nullptr);
+            if (file) { e.file = file; e.line = line; }
+            pending = ingest_locked(e);
+        }
+        fire_callbacks(pending);
     }
 
     // ── ASK ──────────────────────────────────────────────────
@@ -654,14 +688,44 @@ public:
     void on_log(std::function<void(const Entry&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_entry = fn; }
     void on_spike(std::function<void(const Anomaly&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_anomaly = fn; }
 
+    static std::string esc_persist(const std::string& s) {
+        std::string o; o.reserve(s.size());
+        for (char c : s) {
+            if (c == '\x01') { o += "\x01\x01"; }
+            else if (c == '\n') { o += "\x01n"; }
+            else { o += c; }
+        }
+        return o;
+    }
+
+    static std::string unesc_persist(const std::string& s) {
+        std::string o; o.reserve(s.size());
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] == '\x01' && i + 1 < s.size()) {
+                i++;
+                if (s[i] == '\x01') o += '\x01';
+                else if (s[i] == 'n') o += '\n';
+                else { o += '\x01'; o += s[i]; }
+            } else {
+                o += s[i];
+            }
+        }
+        return o;
+    }
+
     bool save(const std::string& path) const {
         std::lock_guard<std::mutex> lk(mx);
         std::ofstream f(path, std::ios::binary);
         if (!f) return false;
         ring.each([&](const Entry& e) {
-            f << e.timestamp << "|" << (int)e.level << "|" << e.message.size() << "|" << e.message
+            std::string em = esc_persist(e.message);
+            f << e.timestamp << "|" << (int)e.level << "|" << em.size() << "|" << em
               << "|" << e.ctx.size();
-            for (auto& kv : e.ctx) f << "|" << kv.first.size() << "|" << kv.first << "|" << kv.second.size() << "|" << kv.second;
+            for (auto& kv : e.ctx) {
+                std::string ek = esc_persist(kv.first);
+                std::string ev = esc_persist(kv.second);
+                f << "|" << ek.size() << "|" << ek << "|" << ev.size() << "|" << ev;
+            }
             f << "\n";
         });
         return true;
@@ -677,14 +741,18 @@ public:
             std::istringstream ss(line);
             time_t ts; int lvl, mlen;
             ss >> ts; ss.ignore(1); ss >> lvl; ss.ignore(1); ss >> mlen; ss.ignore(1);
+            if (lvl < 0 || lvl > 4) continue;
             std::string msg(mlen, ' '); ss.read(&msg[0], mlen); ss.ignore(1);
+            msg = unesc_persist(msg);
             int cn; ss >> cn;
             Context ctx;
             for (int i = 0; i < cn; i++) {
                 ss.ignore(1); int kl; ss >> kl; ss.ignore(1);
                 std::string k(kl, ' '); ss.read(&k[0], kl); ss.ignore(1);
+                k = unesc_persist(k);
                 int vl; ss >> vl; ss.ignore(1);
                 std::string v(vl, ' '); ss.read(&v[0], vl);
+                v = unesc_persist(v);
                 ctx.push_back({k, v});
             }
             Entry e; e.level = (Level)lvl; e.message = msg; e.ctx = ctx;
@@ -730,8 +798,18 @@ inline std::string Report::json() const {
     auto esc = [](const std::string& s) {
         std::string o; o.reserve(s.size());
         for (char c : s) {
-            switch (c) { case '"': o += "\\\""; break; case '\\': o += "\\\\"; break;
-                         case '\n': o += "\\n"; break; default: o += c; }
+            switch (c) {
+                case '"': o += "\\\""; break;
+                case '\\': o += "\\\\"; break;
+                case '\n': o += "\\n"; break;
+                case '\r': o += "\\r"; break;
+                case '\t': o += "\\t"; break;
+                default:
+                    if (c < 0x20) {
+                        char buf[8]; snprintf(buf, sizeof(buf), "\\u%04x", (unsigned char)c);
+                        o += buf;
+                    } else { o += c; }
+            }
         }
         return o;
     };
@@ -788,10 +866,13 @@ inline std::vector<Entry> search(const std::string& q, int s = 3600) { return de
 // CONFIGURE
 inline void sink(const std::string& p, Level l = WARN)   { detail::g().sink(p, l); }
 inline void stop_sink()                                   { detail::g().stop_sink(); }
+inline void on_log(std::function<void(const Entry&)> fn)  { detail::g().on_log(fn); }
 inline void on_spike(std::function<void(const Anomaly&)> fn) { detail::g().on_spike(fn); }
 inline bool save(const std::string& p)                    { return detail::g().save(p); }
 inline bool load(const std::string& p)                    { return detail::g().load(p); }
 inline void reset()                                       { detail::g().reset(); }
+inline std::vector<TimePoint> timeseries(int w = 60, int s = 3600) { return detail::g().timeseries(w, s); }
+inline std::vector<Entry> search(const std::string& k, const std::string& v, int s = 3600) { return detail::g().search(k, v, s); }
 
 // Separate instance
 inline Engine create(int buf = 50000)                     { return Engine(buf); }
@@ -822,15 +903,15 @@ public:
     }
 };
 
-} // namespace blip
+} // namespace annie
 
 // =====================================================================
 //  MACROS — optional sugar for source location
 // =====================================================================
 
-#define BLIP(level, msg)       blip::detail::g().log(level, msg, {}, __FILE__, __LINE__)
-#define BLIP_CTX(level, msg, ctx) blip::detail::g().log(level, msg, ctx, __FILE__, __LINE__)
-#define BLIP_CATCH(ex)         blip::detail::g().capture(ex, {}, __FILE__, __LINE__)
-#define BLIP_CATCH_CTX(ex, ctx) blip::detail::g().capture(ex, ctx, __FILE__, __LINE__)
+#define AW(level, msg)       annie::detail::g().log(level, msg, {}, __FILE__, __LINE__)
+#define ANNIE_CTX(level, msg, ctx) annie::detail::g().log(level, msg, ctx, __FILE__, __LINE__)
+#define ANNIE_CATCH(ex)         annie::detail::g().capture(ex, {}, __FILE__, __LINE__)
+#define ANNIE_CATCH_CTX(ex, ctx) annie::detail::g().capture(ex, ctx, __FILE__, __LINE__)
 
-#endif // BLIPWATCH_H
+#endif // ANNIEWATCH_H

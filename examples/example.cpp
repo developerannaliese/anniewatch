@@ -1,11 +1,11 @@
 /*
- * blipwatch example — simulated API server
+ * anniewatch example — simulated API server
  *
  * Build:  g++ -std=c++17 -O2 -o example example.cpp
  * Run:    ./example
  */
 
-#include "../include/blipwatch.h"
+#include "../include/anniewatch.h"
 #include <iostream>
 #include <iomanip>
 #include <string>
@@ -16,16 +16,12 @@
 #include <stdexcept>
 #include <fstream>
 
-// --- App exceptions ---
-
 class DbError : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 class AuthError : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 class PaymentError : public std::runtime_error { public: using std::runtime_error::runtime_error; };
 
-// --- Simulated services ---
-
 std::string db_query(const std::string& sql) {
-    blip::Timer t("db.query", 50);
+    annie::Timer t("db.query", 50);
     std::this_thread::sleep_for(std::chrono::milliseconds(rand() % 80));
     if (rand() % 15 == 0)
         throw DbError("Connection timeout to db-primary:5432");
@@ -38,16 +34,14 @@ void auth_check(const std::string& token) {
 }
 
 void charge(const std::string& user, double amount) {
-    blip::Timer t("payment", 100);
+    annie::Timer t("payment", 100);
     std::this_thread::sleep_for(std::chrono::milliseconds(rand() % 120));
     if (rand() % 10 == 0) throw PaymentError("Declined: insufficient funds");
     if (rand() % 20 == 0) throw PaymentError("Gateway timeout");
 }
 
-// --- Request handler ---
-
 void handle(int id, const std::string& path, const std::string& user, const std::string& token) {
-    blip::Context ctx = {{"req", std::to_string(id)}, {"path", path}, {"user", user}};
+    annie::Context ctx = {{"req", std::to_string(id)}, {"path", path}, {"user", user}};
     try {
         auth_check(token);
         if (path == "/users")       db_query("SELECT * FROM users WHERE id=" + user);
@@ -55,25 +49,21 @@ void handle(int id, const std::string& path, const std::string& user, const std:
         else if (path == "/pay")    charge(user, 49.99);
         else if (path == "/search") { db_query("SELECT * FROM products"); db_query("SELECT * FROM inventory"); }
     } catch (const std::exception& ex) {
-        BLIP_CATCH_CTX(ex, ctx);
+        ANNIE_CATCH_CTX(ex, ctx);
     }
 }
-
-// --- Main ---
 
 int main() {
     srand(42);
 
-    std::cout << "\n  blipwatch example\n";
+    std::cout << "\n  anniewatch example\n";
     std::cout << "  ──────────────────────────────────\n\n";
 
-    // Configure
-    blip::sink("/tmp/blipwatch_example.log", blip::WARN);
-    blip::on_spike([](const blip::Anomaly& a) {
+    annie::sink("/tmp/anniewatch_example.log", annie::WARN);
+    annie::on_spike([](const annie::Anomaly& a) {
         std::cout << "  ** ALERT: " << a.description << "\n";
     });
 
-    // Simulate 200 requests
     std::vector<std::string> paths = {"/users", "/orders", "/pay", "/search"};
     std::vector<std::string> tokens = {"valid", "valid", "expired", "valid", "invalid"};
     std::vector<std::string> users = {"u-1001", "u-1002", "u-1003", "u-1004", "u-1005"};
@@ -84,8 +74,7 @@ int main() {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
 
-    // Results
-    auto r = blip::audit();
+    auto r = annie::audit();
 
     std::string bar;
     for (int i = 0; i < 20; i++) bar += (i < r.health / 5) ? "\xe2\x96\x88" : "\xe2\x96\x91";
@@ -118,12 +107,12 @@ int main() {
         std::cout << "\n  Fingerprints: " << r.fingerprints.size() << " captured\n";
         auto& fp = r.fingerprints.back();
         std::cout << "    Latest: " << fp.trigger << "\n";
-        std::cout << "    Health at capture: " << fp.health << "  Errors/min: " << fp.errors_per_min << "\n";
+        std::cout << "    Health: " << fp.health << "  Errors/min: " << fp.errors_per_min << "\n";
     }
 
-    std::ofstream("/tmp/blipwatch_report.json") << r.json();
-    blip::stop_sink();
-    std::cout << "\n  JSON  -> /tmp/blipwatch_report.json\n";
-    std::cout << "  Logs  -> /tmp/blipwatch_example.log\n";
+    std::ofstream("/tmp/anniewatch_report.json") << r.json();
+    annie::stop_sink();
+    std::cout << "\n  JSON -> /tmp/anniewatch_report.json\n";
+    std::cout << "  Logs -> /tmp/anniewatch_example.log\n";
     std::cout << "\n  ──────────────────────────────────\n\n";
 }

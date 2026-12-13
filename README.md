@@ -1,114 +1,165 @@
-# blipwatch
+# anniewatch
 
 Single-header C++17 library for in-process log analysis. Zero dependencies.
 
-Groups similar errors, detects anomalies, finds correlations between errors, and captures state snapshots during incidents.
+Groups similar errors, detects anomalies, finds correlations, tracks escalations, and captures state snapshots during incidents. Thread-safe.
 
 ## Install
 
-Copy `include/blipwatch.h` into your project.
+Copy `include/anniewatch.h` into your project. That's the whole library.
 
-## Usage
-
-```cpp
-#include "blipwatch.h"
-
-// Log
-blip::log(blip::ERROR, "connection refused to db:5432");
-blip::log(blip::ERROR, "connection refused to db:5433");
-blip::log(blip::ERROR, "payment timeout after 30000ms");
-
-// Audit
-auto r = blip::audit();
-// r.health        → 45
-// r.top_errors[0] → "connection refused to db:<N>" (2x)
-// r.anomalies     → [{type: "trending", ...}]
-
-// Exceptions
-try { do_thing(); }
-catch (const std::exception& ex) { blip::capture(ex); }
+```bash
+cp anniewatch.h /your/project/include/
 ```
+
+Or with CMake FetchContent:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(anniewatch
+    GIT_REPOSITORY https://github.com/developerannaliese/anniewatch.git
+    GIT_TAG main)
+FetchContent_MakeAvailable(anniewatch)
+target_link_libraries(myapp PRIVATE anniewatch)
+```
+
+Requires C++17. Compile with `g++ -std=c++17` or equivalent.
 
 ## API
 
+### Log
+
 ```cpp
-// Log
-blip::log(level, message)
-blip::log(level, message, {{"key", "value"}})
-blip::capture(exception)
+#include "anniewatch.h"
 
-// Query
-blip::audit()          // → Report (errors, anomalies, correlations, fingerprints, health)
-blip::health()         // → int 0-100
-blip::is_anomaly()     // → bool
-blip::errors(seconds)  // → vector<Entry>
-blip::search(text)     // → vector<Entry>
+// Basic
+annie::log(annie::INFO, "server started on :8080");
+annie::log(annie::ERROR, "connection refused to db:5432");
 
-// Configure
-blip::sink(filepath)          // write logs to file
-blip::on_spike(callback)      // called on anomaly detection
-blip::save(path) / blip::load(path)  // persist and restore state
+// With structured context
+annie::log(annie::ERROR, "payment failed", {{"user_id", "u-123"}, {"amount", "49.99"}});
+
+// Catch exceptions
+try { do_thing(); }
+catch (const std::exception& ex) {
+    annie::capture(ex);  // logs type name, message
+}
 ```
 
-**Macros** (optional, adds file and line to entries):
+Levels: `annie::DEBUG`, `annie::INFO`, `annie::WARN`, `annie::ERROR`, `annie::FATAL`.
+
+### Query
 
 ```cpp
-BLIP(blip::ERROR, "message")
-BLIP_CATCH(exception)
+// Full report
+annie::Report r = annie::audit();
+r.health;        // int 0-100
+r.errors;        // total error count
+r.error_rate;    // errors / total
+r.top_errors;    // vector<ErrorGroup>, ranked
+r.anomalies;     // vector<Anomaly>
+r.correlations;  // vector<Correlation>
+r.fingerprints;  // vector<Fingerprint>, captured during anomalies
+
+// Individual queries
+int h = annie::health();              // 0-100
+bool bad = annie::is_anomaly();       // z-score > 3.0
+auto errs = annie::errors(600);       // errors in last 10 min
+auto hits = annie::search("timeout"); // text search
+auto hits2 = annie::search("user_id", "u-123"); // context search
+auto ts = annie::timeseries(60, 3600);           // per-minute for last hour
+
+// JSON export
+std::string json = r.json();
 ```
 
-**Timer** (logs a warning if operation exceeds threshold):
+### Configure
 
 ```cpp
-blip::Timer t("db.query", 50); // warns if >50ms
+// Auto-write logs to file (only WARN and above)
+annie::sink("app.log", annie::WARN);
+annie::stop_sink();
+
+// Get called when anomalies happen
+annie::on_spike([](const annie::Anomaly& a) {
+    std::cerr << "ALERT: " << a.description << "\n";
+});
+
+// Get called on every log entry
+annie::on_log([](const annie::Entry& e) {
+    if (e.level >= annie::ERROR) forward_to_pager(e);
+});
+
+// Persist state across restarts
+annie::save("state.dat");
+annie::load("state.dat");
 ```
 
-**Separate instances:**
+### Timer
+
+Measures operation duration. Logs a warning if it exceeds the threshold.
 
 ```cpp
-auto eng = blip::create();
-eng.log(blip::ERROR, "msg");
-eng.audit();
+void handle_request() {
+    annie::Timer t("request", 200); // warn if >200ms
+    // ... do work ...
+} // timer stops on scope exit
+```
+
+### Separate instances
+
+The global `annie::log()` etc. use a shared singleton. For isolated tracking:
+
+```cpp
+auto payments = annie::create(10000);  // buffer size
+payments.log(annie::ERROR, "declined");
+auto r = payments.audit();
+```
+
+### Macros
+
+Optional. Adds source file and line number to entries.
+
+```cpp
+AW(annie::ERROR, "disk full");                 // file:line
+ANNIE_CTX(annie::ERROR, "fail", ctx);           // file:line + context
+ANNIE_CATCH(ex);                                // file:line + exception
+ANNIE_CATCH_CTX(ex, ctx);                       // file:line + exception + context
 ```
 
 ## Features
 
-- **Error grouping** — normalizes IPs, ports, UUIDs, URLs, file paths, timestamps, and numbers so similar messages map to one group
-- **Anomaly detection** — z-score based spike detection with EMA baseline
-- **Correlation detection** — identifies errors that consistently co-occur within a time window
-- **Escalation detection** — flags when a warning-level message reappears as an error
-- **Fingerprinting** — captures a snapshot (recent entries, active groups, rates, health) when an anomaly is detected
-- **Health score** — single 0-100 value derived from error rate, anomaly state, and trending errors
-- **Thread-safe** — all operations are mutex-protected
-- **Bounded memory** — ring buffer with configurable capacity, automatic group pruning
+| Feature | Description |
+|---|---|
+| Error grouping | Normalizes ports, IPs, URLs, UUIDs, file paths, timestamps, hex strings, numbers. `"db:5432"` and `"db:5433"` become one group. |
+| Anomaly detection | Z-score with EMA baseline. Detects when error rate is statistically abnormal. |
+| Correlation | Identifies errors that consistently co-occur within 60 seconds. |
+| Escalation | Flags when a WARN-level message reappears as ERROR. |
+| Fingerprinting | On anomaly: captures recent entries, active error groups, rates, health. Black box recorder. |
+| Health score | 0-100. Factors in error rate, z-score, trending errors. |
+| Thread-safe | All operations mutex-protected. Safe to call from any thread. |
+| Bounded memory | Ring buffer (default 50k entries). Groups auto-pruned after 2000. |
+| Persistence | Save/load to file. Handles messages with newlines and special characters. |
+| File sink | Auto-write entries to a log file with configurable minimum level. |
 
 ## Build
 
 ```bash
-g++ -std=c++17 -o myapp myapp.cpp
+g++ -std=c++17 -O2 -o myapp myapp.cpp
 ```
 
 CMake:
 
 ```cmake
-add_subdirectory(blipwatch)
-target_link_libraries(myapp PRIVATE blipwatch)
+add_subdirectory(anniewatch)
+target_link_libraries(myapp PRIVATE anniewatch)
 ```
 
-FetchContent:
+Run tests:
 
-```cmake
-include(FetchContent)
-FetchContent_Declare(blipwatch
-    GIT_REPOSITORY https://github.com/developerannaliese/blipwatch.git
-    GIT_TAG main)
-FetchContent_MakeAvailable(blipwatch)
-target_link_libraries(myapp PRIVATE blipwatch)
+```bash
+g++ -std=c++17 -o test tests/test.cpp && ./test
 ```
-
-## Requirements
-
-C++17. No external dependencies.
 
 ## License
 
