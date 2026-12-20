@@ -1326,6 +1326,31 @@ int main() {
         C(e.total() == 1);
     } OK
 
+    T("Custom config") {
+        annie::Config cfg;
+        cfg.buffer_size = 100;
+        cfg.anomaly_threshold = 1.0;
+        cfg.max_groups = 10;
+        cfg.correlation_window_secs = 30;
+        cfg.trend_window_secs = 60;
+        annie::Engine e(cfg);
+        for (int i = 0; i < 200; i++) e.log(annie::INFO, "x");
+        C(e.total() == 200);
+        C((int)e.search("x", 9999).size() <= 100);
+    } OK
+
+    T("Default config backward compat") {
+        annie::Engine e1;
+        annie::Engine e2(50000);
+        auto e3 = annie::create(100);
+        e1.log(annie::INFO, "ok");
+        e2.log(annie::INFO, "ok");
+        e3.log(annie::INFO, "ok");
+        C(e1.total() == 1);
+        C(e2.total() == 1);
+        C(e3.total() == 1);
+    } OK
+
     // ── Results ─────────────────────────────────────
 
     std::cout << "\n  ──────────────────────────────────\n";
