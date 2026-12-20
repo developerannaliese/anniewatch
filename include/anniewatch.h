@@ -760,6 +760,7 @@ public:
         std::lock_guard<std::mutex> lk(mx);
         std::ofstream f(path, std::ios::binary);
         if (!f) return false;
+        f << "anniewatch:1\n";
         ring.each([&](const Entry& e) {
             std::string em = esc_persist(e.message);
             f << e.timestamp << "|" << (int)e.level << "|" << em.size() << "|" << em
@@ -778,6 +779,9 @@ public:
         std::lock_guard<std::mutex> lk(mx);
         std::ifstream f(path, std::ios::binary);
         if (!f) return false;
+        std::string header;
+        if (!std::getline(f, header)) return false;
+        if (header != "anniewatch:1") return false;
         std::string line;
         while (std::getline(f, line)) {
             if (line.empty()) continue;
