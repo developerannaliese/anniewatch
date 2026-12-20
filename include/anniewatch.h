@@ -369,6 +369,30 @@ class Engine {
         return std::max(0, std::min(100, (int)(100 - p)));
     }
 
+    int compute_health_with_trends() const {
+        // Count trending groups without mutating them
+        time_t now = std::time(nullptr), r5 = now - 300, r10 = now - 600;
+        std::unordered_map<std::string, std::pair<int,int>> counts;
+        ring.each([&](const Entry& e) {
+            if (e.level < WARN) return;
+            if (e.timestamp >= r5) counts[e.signature].first++;
+            else if (e.timestamp >= r10) counts[e.signature].second++;
+        });
+        int trending_count = 0;
+        for (auto it = groups.begin(); it != groups.end(); ++it) {
+            auto ci = counts.find(it->first);
+            int rc = ci != counts.end() ? ci->second.first : 0;
+            int pc = ci != counts.end() ? ci->second.second : 0;
+            if (rc > pc * 1.5 && rc >= 3) trending_count++;
+        }
+        double p = 0;
+        double rate = (n_total > 0) ? (double)n_err / n_total : 0;
+        if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
+        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
+        p += trending_count * 5;
+        return std::max(0, std::min(100, (int)(100 - p)));
+    }
+
     static std::string esc_persist(const std::string& s) {
         std::string o; o.reserve(s.size());
         for (char c : s) {
@@ -600,10 +624,9 @@ public:
 
     // ── ASK ──────────────────────────────────────────────────
 
-    int health() {
+    int health() const {
         std::lock_guard<std::mutex> lk(mx);
-        do_trends();
-        return compute_health();
+        return compute_health_with_trends();
     }
 
     bool is_anomaly() const {
