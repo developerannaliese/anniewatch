@@ -29,6 +29,7 @@
 
 #include <string>
 #include <vector>
+#include <deque>
 #include <map>
 #include <unordered_map>
 #include <mutex>
@@ -276,10 +277,10 @@ struct EMA {
 // --- Z-Score -----------------------------------------------------------
 
 struct ZScore {
-    std::vector<double> w;
+    std::deque<double> w;
     int cap;
     ZScore(int n = 60) : cap(n) {}
-    void push(double v) { w.push_back(v); if ((int)w.size() > cap) w.erase(w.begin()); }
+    void push(double v) { w.push_back(v); if ((int)w.size() > cap) w.pop_front(); }
     double score(double v) const {
         if ((int)w.size() < 5) return 0;
         double sum = 0; for (double x : w) sum += x;
@@ -338,7 +339,7 @@ class Engine {
     // Correlation
     std::unordered_map<std::string, std::unordered_map<std::string, int>> co;
     std::unordered_map<std::string, int> sig_n;
-    std::vector<std::pair<time_t, std::string>> recent_sigs;
+    std::deque<std::pair<time_t, std::string>> recent_sigs;
 
     // Escalation
     std::unordered_map<std::string, Level> sig_worst;
@@ -470,7 +471,7 @@ class Engine {
     void do_correlate(const Entry& e) {
         time_t now = e.timestamp;
         while (!recent_sigs.empty() && recent_sigs.front().first < now - 60)
-            recent_sigs.erase(recent_sigs.begin());
+            recent_sigs.pop_front();
         for (auto& rs : recent_sigs)
             if (rs.second != e.signature) co[rs.second][e.signature]++;
         recent_sigs.push_back({now, e.signature});
