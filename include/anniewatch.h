@@ -218,6 +218,9 @@ inline std::string normalize(const std::string& m) {
               for (int s = 0; s < 4 && si < n; s++) {
                   int ns = si; while (si < n && std::isdigit(m[si])) si++;
                   if (si - ns == 0 || si - ns > 3) { ok = false; break; }
+                  int octet = 0;
+                  for (int j = ns; j < si; j++) octet = octet * 10 + (m[j] - '0');
+                  if (octet > 255) { ok = false; break; }
                   segs++;
                   if (s < 3) { if (si < n && m[si] == '.') { dots++; si++; } else { ok = false; break; } }
               }
