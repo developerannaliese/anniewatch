@@ -70,6 +70,16 @@ inline const char* level_str(Level l) {
     return "?";
 }
 
+struct Config {
+    int buffer_size = 50000;
+    double anomaly_threshold = 3.0;
+    int correlation_window_secs = 60;
+    int fingerprint_cooldown_secs = 60;
+    int max_fingerprints = 50;
+    int max_groups = 2000;
+    int trend_window_secs = 300;
+};
+
 struct Entry {
     Level level;
     std::string message;
@@ -321,6 +331,7 @@ inline std::string json_escape(const std::string& s) {
 // =====================================================================
 
 class Engine {
+    Config cfg_;
     mutable std::mutex mx;
     detail::Ring<Entry> ring;
 
@@ -349,9 +360,7 @@ class Engine {
 
     // Fingerprints
     std::vector<Fingerprint> fingerprints;
-    int max_fingerprints = 50;
     time_t last_fingerprint = 0;
-    int fingerprint_cooldown = 60; // min seconds between fingerprints
 
     // Callbacks
     std::function<void(const Entry&)> cb_entry;
@@ -367,7 +376,7 @@ class Engine {
         double p = 0;
         double rate = (n_total > 0) ? (double)n_err / n_total : 0;
         if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
-        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
+        if (last_z > cfg_.anomaly_threshold) p += 30; else if (last_z > cfg_.anomaly_threshold * 2.0 / 3.0) p += 15;
         for (auto it = groups.begin(); it != groups.end(); ++it)
             if (it->second.trending) p += 5;
         return std::max(0, std::min(100, (int)(100 - p)));
@@ -428,7 +437,7 @@ class Engine {
         g.last_seen = e.timestamp; g.count++;
         if (e.level > g.worst) g.worst = e.level;
         // Prune if too many
-        if ((int)groups.size() > 2000) {
+        if ((int)groups.size() > cfg_.max_groups) {
             time_t cut = std::time(nullptr) - 3600;
             for (auto it = groups.begin(); it != groups.end(); )
                 it = (it->second.count <= 1 && it->second.last_seen < cut) ? groups.erase(it) : std::next(it);
@@ -437,7 +446,7 @@ class Engine {
 
     void take_fingerprint(const std::string& trigger, const Entry& e) {
         // Rate-limit fingerprints
-        if (last_fingerprint != 0 && e.timestamp - last_fingerprint < fingerprint_cooldown) return;
+        if (last_fingerprint != 0 && e.timestamp - last_fingerprint < cfg_.fingerprint_cooldown_secs) return;
         last_fingerprint = e.timestamp;
 
         Fingerprint fp;
@@ -464,7 +473,7 @@ class Engine {
         if ((int)fp.active_errors.size() > 10) fp.active_errors.resize(10);
 
         fingerprints.push_back(fp);
-        if ((int)fingerprints.size() > max_fingerprints)
+        if ((int)fingerprints.size() > cfg_.max_fingerprints)
             fingerprints.erase(fingerprints.begin());
     }
 
@@ -482,7 +491,7 @@ class Engine {
         if (it != err_min.end()) { ema.push((double)it->second); zscore.push((double)it->second); }
         if (zscore.samples() >= 5) {
             last_z = zscore.score((double)err_min[m]);
-            if (last_z > 3.0 && err_min[m] >= 3) {
+            if (last_z > cfg_.anomaly_threshold && err_min[m] >= 3) {
                 Anomaly a; a.type = "spike"; a.score = std::min(1.0, last_z / 10.0); a.at = e.timestamp;
                 std::ostringstream d; d << "Error spike: " << err_min[m] << "/min (z=" << std::fixed << std::setprecision(1) << last_z << ")";
                 a.description = d.str();
@@ -497,7 +506,7 @@ class Engine {
 
     void do_correlate(const Entry& e) {
         time_t now = e.timestamp;
-        while (!recent_sigs.empty() && recent_sigs.front().first < now - 60)
+        while (!recent_sigs.empty() && recent_sigs.front().first < now - cfg_.correlation_window_secs)
             recent_sigs.pop_front();
         for (auto& rs : recent_sigs)
             if (rs.second != e.signature) co[rs.second][e.signature]++;
@@ -538,7 +547,7 @@ class Engine {
     }
 
     void do_trends() {
-        time_t now = std::time(nullptr), r5 = now - 300, r10 = now - 600;
+        time_t now = std::time(nullptr), r5 = now - cfg_.trend_window_secs, r10 = now - 2 * cfg_.trend_window_secs;
         std::unordered_map<std::string, std::pair<int,int>> counts; // recent, previous
         ring.each([&](const Entry& e) {
             if (e.level < WARN) return;
@@ -588,7 +597,8 @@ class Engine {
     }
 
 public:
-    Engine(int buf = 50000) : ring(buf) {}
+    Engine(Config cfg = {}) : cfg_(cfg), ring(cfg.buffer_size) {}
+    explicit Engine(int buf) : Engine(Config{buf}) {}
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
@@ -635,7 +645,7 @@ public:
 
     bool is_anomaly() const {
         std::lock_guard<std::mutex> lk(mx);
-        return last_z > 3.0;
+        return last_z > cfg_.anomaly_threshold;
     }
 
     std::vector<Fingerprint> get_fingerprints() const {
@@ -693,7 +703,7 @@ public:
         r.error_rate = (n_total > 0) ? (double)n_err / n_total : 0;
         r.span_seconds = (t_last > t_first) ? (int)(t_last - t_first) : 0;
         r.errors_per_min = (r.span_seconds > 60) ? (double)n_err / (r.span_seconds / 60.0) : (double)n_err;
-        r.anomaly = last_z > 3.0;
+        r.anomaly = last_z > cfg_.anomaly_threshold;
 
         // Top errors
         for (auto it = groups.begin(); it != groups.end(); ++it)
@@ -704,7 +714,7 @@ public:
         if ((int)r.top_errors.size() > top_n) r.top_errors.resize(top_n);
 
         // Anomalies
-        if (last_z > 3.0) {
+        if (last_z > cfg_.anomaly_threshold) {
             std::ostringstream d; d << "Error spike (z=" << std::fixed << std::setprecision(1) << last_z << ")";
             r.anomalies.push_back({"spike", d.str(), std::min(1.0, last_z / 10.0), t_last});
         }
@@ -906,6 +916,7 @@ inline void reset()                                        { detail::g().reset()
 
 // Separate instance
 inline Engine create(int buf = 50000)                     { return Engine(buf); }
+inline Engine create(Config cfg)                           { return Engine(cfg); }
 
 // =====================================================================
 //  TIMER — drop in a scope, auto-logs if slow
