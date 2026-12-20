@@ -166,6 +166,20 @@ int main() {
         C(sig.find("<PATH>") == std::string::npos);
     } OK
 
+
+    T("Invalid IP not normalized") {
+        // Octets > 255 should NOT be treated as IP
+        std::string s1 = annie::detail::normalize("from 999.999.999.999 req");
+        C(s1.find("<IP>") == std::string::npos);
+        // Version-like quad-dotted numbers should not be IP
+        std::string s2 = annie::detail::normalize("version 2024.12.1.0 released");
+        C(s2.find("<IP>") == std::string::npos);
+        // Valid IPs still work
+        std::string s3 = annie::detail::normalize("from 10.0.0.1 req");
+        C(s3.find("<IP>") != std::string::npos);
+        std::string s4 = annie::detail::normalize("from 255.255.255.255 req");
+        C(s4.find("<IP>") != std::string::npos);
+    } OK
     // ── Search ──────────────────────────────────────
 
     T("Text search") {
