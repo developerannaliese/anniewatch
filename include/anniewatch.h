@@ -33,6 +33,7 @@
 #include <map>
 #include <unordered_map>
 #include <mutex>
+#include <shared_mutex>
 #include <ctime>
 #include <cmath>
 #include <algorithm>
@@ -274,7 +275,17 @@ public:
         for (int i = 0; i < c; i++) f(b[(s + i) % cap]);
     }
     template <typename F> void since(time_t t, F f) const {
-        each([&](const T& v) { if (v.timestamp >= t) f(v); });
+        if (c == 0) return;
+        int s = (c < cap) ? 0 : h;
+        // Binary search for first entry with timestamp >= t
+        // Assumes entries are in chronological order (non-decreasing timestamps)
+        int lo = 0, hi = c;
+        while (lo < hi) {
+            int mid = lo + (hi - lo) / 2;
+            if (b[(s + mid) % cap].timestamp < t) lo = mid + 1;
+            else hi = mid;
+        }
+        for (int i = lo; i < c; i++) f(b[(s + i) % cap]);
     }
 };
 
@@ -332,7 +343,7 @@ inline std::string json_escape(const std::string& s) {
 
 class Engine {
     Config cfg_;
-    mutable std::mutex mx;
+    mutable std::shared_mutex mx;
     detail::Ring<Entry> ring;
 
     // Minute buckets
@@ -608,7 +619,7 @@ public:
              const char* file = nullptr, int line = 0) {
         PendingCallbacks pending;
         {
-            std::lock_guard<std::mutex> lk(mx);
+            std::lock_guard<std::shared_mutex> lk(mx);
             Entry e;
             e.level = lvl; e.message = msg; e.ctx = ctx;
             e.signature = detail::normalize(msg);
@@ -623,7 +634,7 @@ public:
                  const char* file = nullptr, int line = 0) {
         PendingCallbacks pending;
         {
-            std::lock_guard<std::mutex> lk(mx);
+            std::lock_guard<std::shared_mutex> lk(mx);
             Entry e;
             e.level = ERROR;
             e.message = ex.what();
@@ -639,22 +650,22 @@ public:
     // ── ASK ──────────────────────────────────────────────────
 
     int health() const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         return compute_health_with_trends();
     }
 
     bool is_anomaly() const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         return last_z > cfg_.anomaly_threshold;
     }
 
     std::vector<Fingerprint> get_fingerprints() const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         return fingerprints;
     }
 
     std::vector<Entry> errors(int secs = 600) const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         std::vector<Entry> r;
         time_t cut = std::time(nullptr) - secs;
         ring.since(cut, [&](const Entry& e) { if (e.level >= ERROR) r.push_back(e); });
@@ -662,7 +673,7 @@ public:
     }
 
     std::vector<Entry> search(const std::string& needle, int secs = 3600) const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         std::vector<Entry> r;
         time_t cut = std::time(nullptr) - secs;
         ring.since(cut, [&](const Entry& e) {
@@ -672,7 +683,7 @@ public:
     }
 
     std::vector<Entry> search(const std::string& key, const std::string& val, int secs = 3600) const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         std::vector<Entry> r;
         time_t cut = std::time(nullptr) - secs;
         ring.since(cut, [&](const Entry& e) {
@@ -682,7 +693,7 @@ public:
     }
 
     std::vector<TimePoint> timeseries(int window = 60, int span = 3600) const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         std::map<time_t, TimePoint> bk;
         time_t cut = std::time(nullptr) - span;
         ring.since(cut, [&](const Entry& e) {
@@ -696,7 +707,7 @@ public:
     }
 
     Report audit(int top_n = 10) {
-        std::lock_guard<std::mutex> lk(mx);
+        std::lock_guard<std::shared_mutex> lk(mx);
         do_trends();
         Report r;
         r.total = n_total; r.errors = n_err; r.warns = n_warn; r.infos = n_info;
@@ -754,20 +765,20 @@ public:
     // ── CONFIGURE ────────────────────────────────────────────
 
     void sink(const std::string& path, Level min = WARN) {
-        std::lock_guard<std::mutex> lk(mx);
+        std::lock_guard<std::shared_mutex> lk(mx);
         sink_lvl = min; sink_f.open(path, std::ios::app);
     }
 
     void stop_sink() {
-        std::lock_guard<std::mutex> lk(mx);
+        std::lock_guard<std::shared_mutex> lk(mx);
         if (sink_f.is_open()) sink_f.close();
     }
 
-    void on_log(std::function<void(const Entry&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_entry = fn; }
-    void on_spike(std::function<void(const Anomaly&)> fn) { std::lock_guard<std::mutex> lk(mx); cb_anomaly = fn; }
+    void on_log(std::function<void(const Entry&)> fn) { std::lock_guard<std::shared_mutex> lk(mx); cb_entry = fn; }
+    void on_spike(std::function<void(const Anomaly&)> fn) { std::lock_guard<std::shared_mutex> lk(mx); cb_anomaly = fn; }
 
     bool save(const std::string& path) const {
-        std::lock_guard<std::mutex> lk(mx);
+        std::shared_lock<std::shared_mutex> lk(mx);
         std::ofstream f(path, std::ios::binary);
         if (!f) return false;
         f << "anniewatch:1\n";
@@ -786,7 +797,7 @@ public:
     }
 
     bool load(const std::string& path) {
-        std::lock_guard<std::mutex> lk(mx);
+        std::lock_guard<std::shared_mutex> lk(mx);
         std::ifstream f(path, std::ios::binary);
         if (!f) return false;
         std::string header;
@@ -834,7 +845,7 @@ public:
     }
 
     void reset() {
-        std::lock_guard<std::mutex> lk(mx);
+        std::lock_guard<std::shared_mutex> lk(mx);
         ring = detail::Ring<Entry>(ring.capacity());
         err_min.clear(); groups.clear();
         co.clear(); sig_n.clear(); recent_sigs.clear(); sig_worst.clear();
@@ -844,9 +855,9 @@ public:
         fingerprints.clear();
     }
 
-    int total() const { std::lock_guard<std::mutex> lk(mx); return n_total; }
-    int error_count() const { std::lock_guard<std::mutex> lk(mx); return n_err; }
-    int warn_count() const { std::lock_guard<std::mutex> lk(mx); return n_warn; }
+    int total() const { std::shared_lock<std::shared_mutex> lk(mx); return n_total; }
+    int error_count() const { std::shared_lock<std::shared_mutex> lk(mx); return n_err; }
+    int warn_count() const { std::shared_lock<std::shared_mutex> lk(mx); return n_warn; }
 };
 
 // --- Report::json() ---------------------------------------------------
