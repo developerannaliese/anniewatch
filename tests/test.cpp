@@ -1468,6 +1468,62 @@ int main() {
         C(log_count == 1);  // should NOT have incremented
     } OK
 
+    // ── Crash safety ────────────────────────────────
+
+    T("timeseries with zero window does not crash") {
+        annie::Engine e;
+        e.log(annie::INFO, "x");
+        auto ts = e.timeseries(0, 600);
+        C(true); // just verify no crash
+    } OK
+
+    T("timeseries with zero span returns empty") {
+        annie::Engine e;
+        e.log(annie::INFO, "x");
+        auto ts = e.timeseries(60, 0);
+        C(ts.empty());
+    } OK
+
+    T("audit with negative top_n does not crash") {
+        annie::Engine e;
+        e.log(annie::ERROR, "x");
+        auto r = e.audit(-1);
+        C(r.total == 1); // just verify no crash
+    } OK
+
+    T("audit with zero top_n does not crash") {
+        annie::Engine e;
+        e.log(annie::ERROR, "x");
+        auto r = e.audit(0);
+        C(r.total == 1);
+    } OK
+
+    T("Throwing on_log callback does not crash") {
+        annie::Engine e;
+        e.on_log([](const annie::Entry&) { throw std::runtime_error("boom"); });
+        e.log(annie::INFO, "test");
+        C(e.total() == 1); // survived
+    } OK
+
+    T("Throwing on_spike callback does not crash") {
+        annie::Engine e;
+        e.on_spike([](const annie::Anomaly&) { throw std::runtime_error("boom"); });
+        e.log(annie::WARN, "escalate");
+        e.log(annie::ERROR, "escalate");
+        C(e.total() == 2); // survived
+    } OK
+
+    T("Timer with throwing callback does not crash") {
+        annie::reset();
+        annie::on_log([](const annie::Entry&) { throw std::runtime_error("boom"); });
+        {
+            annie::Timer t("op", 0); // threshold 0 = always warns
+        } // destructor calls stop() which calls log() which throws — must not crash
+        C(true); // survived
+        annie::on_log(nullptr);
+        annie::reset();
+    } OK
+
         // ── Results ─────────────────────────────────────
 
     std::cout << "\n  ──────────────────────────────────\n";
