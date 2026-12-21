@@ -13,3 +13,4 @@ benchmarks/bench
 .DS_Store
 *.dat
 *.log
+test

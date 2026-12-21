@@ -1,0 +1,19 @@
+{
+  "name": "anniewatch",
+  "version": "1.1.0",
+  "description": "Log intelligence for JavaScript/TypeScript. Zero dependencies.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc",
+    "test": "tsx --test tests/index.test.ts"
+  },
+  "keywords": ["logging", "monitoring", "anomaly-detection", "error-grouping"],
+  "license": "MIT",
+  "author": "Annaliese Jones",
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "tsx": "^4.0.0"
+  }
+}

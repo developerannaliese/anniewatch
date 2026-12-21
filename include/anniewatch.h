@@ -267,6 +267,7 @@ class Ring {
 public:
     Ring(int n = 50000) : cap(std::max(n, 1)) { b.resize(cap); }
     void push(const T& v) { b[h] = v; h = (h + 1) % cap; if (c < cap) c++; }
+    const T* next_evict() const { return (c == cap) ? &b[h] : nullptr; }
     int count() const { return c; }
     int capacity() const { return cap; }
 
@@ -376,6 +377,7 @@ class Engine {
     // Callbacks
     std::function<void(const Entry&)> cb_entry;
     std::function<void(const Anomaly&)> cb_anomaly;
+    std::function<void(const Entry&)> cb_evict;
 
     // Sink
     std::ofstream sink_f;
@@ -494,6 +496,9 @@ class Engine {
         std::function<void(const Entry&)> entry_cb;
         std::vector<Anomaly> anomalies;
         std::function<void(const Anomaly&)> anomaly_cb;
+        bool has_evict = false;
+        Entry evict_entry;
+        std::function<void(const Entry&)> evict_cb;
     };
 
     void do_anomaly(const Entry& e, PendingCallbacks& pending) {
@@ -584,6 +589,10 @@ class Engine {
 
     PendingCallbacks ingest_locked(Entry& e) {
         PendingCallbacks pending;
+        if (cb_evict) {
+            const Entry* evicted = ring.next_evict();
+            if (evicted) { pending.has_evict = true; pending.evict_entry = *evicted; pending.evict_cb = cb_evict; }
+        }
         ring.push(e);
         n_total++;
         if (!t_first) t_first = e.timestamp;
@@ -606,6 +615,7 @@ class Engine {
     }
 
     void fire_callbacks(PendingCallbacks& pending) {
+        if (pending.has_evict && pending.evict_cb) pending.evict_cb(pending.evict_entry);
         if (pending.has_entry && pending.entry_cb) pending.entry_cb(pending.entry);
         if (pending.anomaly_cb) {
             for (auto& a : pending.anomalies) pending.anomaly_cb(a);
@@ -781,6 +791,7 @@ public:
 
     void on_log(std::function<void(const Entry&)> fn) { std::lock_guard<std::shared_mutex> lk(mx); cb_entry = fn; }
     void on_spike(std::function<void(const Anomaly&)> fn) { std::lock_guard<std::shared_mutex> lk(mx); cb_anomaly = fn; }
+    void on_evict(std::function<void(const Entry&)> fn) { std::lock_guard<std::shared_mutex> lk(mx); cb_evict = fn; }
 
     bool save(const std::string& path) const {
         std::shared_lock<std::shared_mutex> lk(mx);
@@ -926,6 +937,7 @@ inline void sink(const std::string& p, Level l = WARN)    { detail::g().sink(p, 
 inline void stop_sink()                                    { detail::g().stop_sink(); }
 inline void on_log(std::function<void(const Entry&)> fn)   { detail::g().on_log(fn); }
 inline void on_spike(std::function<void(const Anomaly&)> fn) { detail::g().on_spike(fn); }
+inline void on_evict(std::function<void(const Entry&)> fn) { detail::g().on_evict(fn); }
 inline bool save(const std::string& p)                     { return detail::g().save(p); }
 inline bool load(const std::string& p)                     { return detail::g().load(p); }
 inline void reset()                                        { detail::g().reset(); }
