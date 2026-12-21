@@ -14,3 +14,4 @@ benchmarks/bench
 *.dat
 *.log
 test
+test_bin
