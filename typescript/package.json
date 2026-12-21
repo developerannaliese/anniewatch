@@ -1,6 +1,6 @@
 {
   "name": "anniewatch",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Log intelligence for JavaScript/TypeScript. Zero dependencies.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
