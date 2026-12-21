@@ -1,187 +1,219 @@
 # anniewatch
 
-Single-header C++17 library for in-process log analysis. Zero dependencies.
+**Embeddable log intelligence.** One header (or one import). Zero dependencies.
 
-Groups similar errors, detects anomalies, finds correlations, tracks escalations, and captures state snapshots during incidents. Thread-safe.
+You already have logs. anniewatch makes them smart.
 
-## Install
+```cpp
+annie::log(annie::ERROR, "connection refused to db:5432");
+annie::log(annie::ERROR, "connection refused to db:5433");
 
-Copy `include/anniewatch.h` into your project. That's the whole library.
-
-```bash
-cp anniewatch.h /your/project/include/
+auto r = annie::audit();
+// r.top_errors[0].count == 2  — grouped automatically
+// r.top_errors[0].sample == "connection refused to db:5432"
 ```
 
-Or with CMake FetchContent:
+anniewatch sits inside your process and watches your log stream. It automatically:
 
-```cmake
-include(FetchContent)
-FetchContent_Declare(anniewatch
-    GIT_REPOSITORY https://github.com/developerannaliese/anniewatch.git
-    GIT_TAG main)
-FetchContent_MakeAvailable(anniewatch)
-target_link_libraries(myapp PRIVATE anniewatch)
-```
+- **Groups similar errors** — `db:5432` and `db:5433` become one error pattern
+- **Detects anomalies** — catches error rate spikes in real time (z-score)
+- **Finds correlations** — "cache miss" always happens before "db timeout"
+- **Tracks escalations** — a warning that becomes an error gets flagged
+- **Captures fingerprints** — snapshots of system state when things go wrong
+- **Scores health** — 0 to 100, factoring in error rate, trends, and anomalies
 
-Requires C++17. Compile with `g++ -std=c++17` or equivalent.
+Think of it as a tiny embedded Datadog that runs in-process with zero infrastructure.
 
-## API
+## Languages
 
-### Log
+| Language | Install | Directory |
+|---|---|---|
+| **C++17** | Copy `include/anniewatch.h` | `include/` |
+| **Python** | `pip install anniewatch` | `python/` |
+| **TypeScript** | `npm install anniewatch` | `typescript/` |
+| **Go** | `go get github.com/developerannaliese/anniewatch-go` | `go/` |
+| **Rust** | `cargo add anniewatch` | `rust/` |
+
+## Quick start
+
+### C++
 
 ```cpp
 #include "anniewatch.h"
 
-// Basic
-annie::log(annie::INFO, "server started on :8080");
-annie::log(annie::ERROR, "connection refused to db:5432");
+annie::log(annie::ERROR, "payment failed", {{"user_id", "u-123"}});
 
-// With structured context
-annie::log(annie::ERROR, "payment failed", {{"user_id", "u-123"}, {"amount", "49.99"}});
+if (annie::health() < 50)
+    std::cerr << "System degraded\n";
 
-// Catch exceptions
-try { do_thing(); }
-catch (const std::exception& ex) {
-    annie::capture(ex);  // logs type name, message
+annie::on_spike([](const annie::Anomaly& a) {
+    alert(a.description);
+});
+```
+
+Build with any C++17 compiler: `g++ -std=c++17 -O2 myapp.cpp`
+
+### Python
+
+```python
+import anniewatch as aw
+
+aw.log(aw.ERROR, "payment failed", {"user_id": "u-123"})
+
+if aw.health() < 50:
+    print("System degraded")
+
+aw.on_spike(lambda a: alert(a.description))
+```
+
+### TypeScript
+
+```typescript
+import * as aw from 'anniewatch';
+
+aw.log(aw.ERROR, 'payment failed', { user_id: 'u-123' });
+
+if (aw.health() < 50)
+    console.error('System degraded');
+
+aw.onSpike((a) => alert(a.description));
+```
+
+### Go
+
+```go
+import aw "github.com/developerannaliese/anniewatch-go"
+
+aw.Log(aw.Error, "payment failed", aw.Context{"user_id": "u-123"})
+
+if aw.Health() < 50 {
+    log.Println("System degraded")
+}
+
+r := aw.Audit()
+```
+
+### Rust
+
+```rust
+anniewatch::log(anniewatch::ERROR, "payment failed", vec![
+    ("user_id".into(), "u-123".into()),
+]);
+
+if anniewatch::health() < 50 {
+    eprintln!("System degraded");
 }
 ```
 
-Levels: `annie::DEBUG`, `annie::INFO`, `annie::WARN`, `annie::ERROR`, `annie::FATAL`.
+## Use cases
+
+- **API server monitoring** — group and trend your 500s automatically
+- **DDoS detection** — `on_spike()` fires when error rate is statistically abnormal
+- **Background jobs** — fingerprints capture what happened right before a failure
+- **Embedded/IoT** — no network, no external services, bounded memory
+- **Dev environments** — `health()` gives you a 0-100 answer without paying for Sentry
+
+See `examples/` for runnable DDoS detection demos in all five languages.
+
+## API reference
+
+### Log
+
+```cpp
+// Basic
+annie::log(annie::ERROR, "db timeout");
+// With context
+annie::log(annie::ERROR, "payment failed", {{"user_id", "u-123"}});
+// Catch exceptions
+annie::capture(ex);
+```
+
+Levels: `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`.
 
 ### Query
 
 ```cpp
-// Full report
-annie::Report r = annie::audit();
-r.health;        // int 0-100
-r.errors;        // total error count
-r.error_rate;    // errors / total
-r.top_errors;    // vector<ErrorGroup>, ranked
-r.anomalies;     // vector<Anomaly>
-r.correlations;  // vector<Correlation>
-r.fingerprints;  // vector<Fingerprint>, captured during anomalies
-
-// Individual queries
-int h = annie::health();              // 0-100
-bool bad = annie::is_anomaly();       // z-score > 3.0
-auto errs = annie::errors(600);       // errors in last 10 min
-auto hits = annie::search("timeout"); // text search
-auto hits2 = annie::search("user_id", "u-123"); // context search
-auto ts = annie::timeseries(60, 3600);           // per-minute for last hour
-
-// JSON export
+annie::Report r = annie::audit();  // full report
+int h = annie::health();           // 0-100
+bool bad = annie::is_anomaly();    // z-score > threshold
+auto errs = annie::errors(600);    // errors in last 10 min
+auto hits = annie::search("timeout");
 std::string json = r.json();
 ```
 
 ### Configure
 
 ```cpp
-// Auto-write logs to file (only WARN and above)
-annie::sink("app.log", annie::WARN);
-annie::stop_sink();
-
-// Get called when anomalies happen
-annie::on_spike([](const annie::Anomaly& a) {
-    std::cerr << "ALERT: " << a.description << "\n";
-});
-
-// Get called on every log entry
-annie::on_log([](const annie::Entry& e) {
-    if (e.level >= annie::ERROR) forward_to_pager(e);
-});
-
-// Persist state across restarts
-annie::save("state.dat");
-annie::load("state.dat");
-```
-
-### Timer
-
-Measures operation duration. Logs a warning if it exceeds the threshold.
-
-```cpp
-void handle_request() {
-    annie::Timer t("request", 200); // warn if >200ms
-    // ... do work ...
-} // timer stops on scope exit
+annie::sink("app.log", annie::WARN);        // auto-write to file
+annie::on_spike([](auto& a) { ... });       // alert on anomalies
+annie::on_log([](auto& e) { ... });         // hook every entry
+annie::on_evict([](auto& e) { ... });       // notified when ring buffer evicts
+annie::save("state.dat");                   // persist across restarts
 ```
 
 ### Separate instances
 
-The global `annie::log()` etc. use a shared singleton. For isolated tracking:
-
 ```cpp
-auto payments = annie::create(10000);  // buffer size
+auto payments = annie::create(10000);
 payments.log(annie::ERROR, "declined");
 auto r = payments.audit();
 ```
 
-### Macros
-
-Optional. Adds source file and line number to entries.
-
-```cpp
-AW(annie::ERROR, "disk full");                 // file:line
-ANNIE_CTX(annie::ERROR, "fail", ctx);           // file:line + context
-ANNIE_CATCH(ex);                                // file:line + exception
-ANNIE_CATCH_CTX(ex, ctx);                       // file:line + exception + context
-```
-
 ## Features
 
-| Feature | Description |
+| Feature | How it works |
 |---|---|
-| Error grouping | Normalizes ports, IPs, URLs, UUIDs, file paths, timestamps, hex strings, numbers. `"db:5432"` and `"db:5433"` become one group. |
-| Anomaly detection | Z-score with EMA baseline. Detects when error rate is statistically abnormal. |
-| Correlation | Identifies errors that consistently co-occur within 60 seconds. |
-| Escalation | Flags when a WARN-level message reappears as ERROR. |
+| Error grouping | Normalizes ports, IPs, URLs, UUIDs, paths, timestamps, hex, numbers. `db:5432` and `db:5433` become one group. |
+| Anomaly detection | Z-score with EMA baseline. Fires `on_spike` when statistically abnormal. |
+| Correlation | Identifies errors that consistently co-occur within a time window. |
+| Escalation | Flags when a WARN reappears as ERROR. |
 | Fingerprinting | On anomaly: captures recent entries, active error groups, rates, health. Black box recorder. |
 | Health score | 0-100. Factors in error rate, z-score, trending errors. |
-| Thread-safe | All operations mutex-protected. Safe to call from any thread. |
+| Eviction callback | `on_evict` fires when the ring buffer is full and an entry is about to be overwritten. |
+| Thread safety | All operations mutex-protected. Safe from any thread. |
 | Bounded memory | Ring buffer (default 50k entries). Groups auto-pruned after 2000. |
-| Persistence | Save/load to file. Handles messages with newlines and special characters. |
-| File sink | Auto-write entries to a log file with configurable minimum level. |
+| Persistence | Save/load state to file. |
 
 ## Benchmarks
 
-Measured on Apple M-series.
+Measured on Apple M-series (C++ implementation).
 
 | Operation | Ops | Time | Throughput |
 |---|---|---|---|
-| log(INFO, simple msg) | 100,000 | 38.0ms | 2,631,377 ops/s |
-| log(ERROR, msg + context) | 100,000 | 9,895.6ms | 10,105 ops/s |
-| log(ERROR, complex normalization) | 100,000 | 53,868.2ms | 1,856 ops/s |
-| capture(exception) | 100,000 | 10,286.7ms | 9,721 ops/s |
-| audit() on 10k entries | 1,000 | 18.6ms | 53,789 ops/s |
-| health() on 10k entries | 1,000 | 28.8ms | 34,730 ops/s |
-| search() on 50k entries | 100 | 30.6ms | 3,263 ops/s |
-| errors() on 50k entries | 100 | 123.8ms | 808 ops/s |
-| report.json() | 1,000 | 505.0ms | 1,980 ops/s |
-| log() 4 threads | 100,000 | 49,565.5ms | 2,018 ops/s |
-
-Run benchmarks yourself:
+| log(INFO, simple msg) | 100,000 | 38ms | 2.6M ops/s |
+| log(ERROR, msg + context) | 100,000 | 9.9s | 10K ops/s |
+| audit() on 10k entries | 1,000 | 19ms | 54K ops/s |
+| health() on 10k entries | 1,000 | 29ms | 35K ops/s |
+| search() on 50k entries | 100 | 31ms | 3.3K ops/s |
 
 ```bash
 g++ -std=c++17 -O2 -pthread -o bench benchmarks/bench.cpp && ./bench
 ```
 
-## Build
+## Build & test
 
 ```bash
-g++ -std=c++17 -O2 -o myapp myapp.cpp
+# C++
+g++ -std=c++17 -pthread -o test tests/test.cpp && ./test
+
+# Python
+cd python && pip install pytest && pytest tests/ -v
+
+# Go
+cd go && go test -v -race ./...
+
+# TypeScript
+cd typescript && npm install && npm test
+
+# Rust
+cd rust && cargo test
 ```
 
-CMake:
-
-```cmake
-add_subdirectory(anniewatch)
-target_link_libraries(myapp PRIVATE anniewatch)
-```
-
-Run tests:
+## Fuzzing
 
 ```bash
-g++ -std=c++17 -o test tests/test.cpp && ./test
+clang++ -std=c++17 -fsanitize=fuzzer,address -o fuzz_normalize fuzz/fuzz_normalize.cpp
+./fuzz_normalize
 ```
 
 ## License

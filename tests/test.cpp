@@ -1351,6 +1351,23 @@ int main() {
         C(e3.total() == 1);
     } OK
 
+
+    T("on_evict fires when ring buffer is full") {
+        annie::Engine e(5);
+        std::vector<std::string> evicted;
+        e.on_evict([&](const annie::Entry& entry) {
+            evicted.push_back(entry.message);
+        });
+        for (int i = 0; i < 5; i++) e.log(annie::INFO, "msg" + std::to_string(i));
+        C(evicted.empty());
+        e.log(annie::INFO, "overflow1");
+        C(evicted.size() == 1);
+        C(evicted[0] == "msg0");
+        e.log(annie::INFO, "overflow2");
+        C(evicted.size() == 2);
+        C(evicted[1] == "msg1");
+    } OK
+
     // ── Results ─────────────────────────────────────
 
     std::cout << "\n  ──────────────────────────────────\n";
