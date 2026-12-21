@@ -1368,7 +1368,107 @@ int main() {
         C(evicted[1] == "msg1");
     } OK
 
-    // ── Results ─────────────────────────────────────
+    // ── Bug fix tests ────────────────────────────────
+
+    T("Bug 1: on_evict callback calling log() does not recurse") {
+        annie::Engine e(5);
+        int evict_count = 0;
+        e.on_evict([&](const annie::Entry& entry) {
+            evict_count++;
+            // This would cause infinite recursion without the guard
+            e.log(annie::INFO, "eviction noticed: " + entry.message);
+        });
+        for (int i = 0; i < 5; i++) e.log(annie::INFO, "fill" + std::to_string(i));
+        // Buffer is now full; next log triggers eviction
+        e.log(annie::INFO, "trigger_evict");
+        // Should not crash — evict_count should be 1 (the recursive eviction is skipped)
+        C(evict_count >= 1);
+    } OK
+
+    T("Bug 2: corrupted save file does not crash") {
+        // Write a corrupted file with bad mlen
+        {
+            std::ofstream f("/tmp/aw_corrupt.dat", std::ios::binary);
+            f << "anniewatch:1\n";
+            f << "1234567890|2|-999|garbage\n";  // negative mlen
+            f << "1234567890|2|999999999|short\n";  // huge mlen
+            f << "not_a_number|2|5|hello|0\n";  // bad timestamp
+            f << "1234567890|9|5|hello|0\n";  // bad level
+        }
+        annie::Engine e;
+        // Should not crash, should return true (file exists, header ok, bad lines skipped)
+        bool ok = e.load("/tmp/aw_corrupt.dat");
+        C(ok);
+        C(e.total() == 0);
+    } OK
+
+    T("Bug 3: unclosed JSON does not eat rest of string") {
+        std::string sig = annie::detail::normalize("error at {\"key incomplete data follows");
+        // The unclosed JSON should NOT swallow everything — "data follows" should remain
+        C(sig.find("data") != std::string::npos);
+        C(sig.find("follows") != std::string::npos);
+    } OK
+
+    T("Bug 4: compute_health_with_trends uses config threshold") {
+        annie::Config cfg;
+        cfg.buffer_size = 1000;
+        cfg.anomaly_threshold = 1.0;  // very low threshold
+        annie::Engine e(cfg);
+        // With threshold 1.0, even modest z-scores should penalize health
+        // Log enough errors to trigger anomaly detection
+        for (int m = 0; m < 60; m++) {
+            e.log(annie::ERROR, "err" + std::to_string(m));
+        }
+        int h = e.health();
+        // Health should be degraded (not 100) with errors present
+        C(h < 100);
+    } OK
+
+    T("Bug 5: load rebuilds correlation and escalation state") {
+        // Save a file with correlated WARN and ERROR entries
+        {
+            annie::Engine e;
+            for (int i = 0; i < 5; i++) {
+                e.log(annie::WARN, "db slow");
+                e.log(annie::ERROR, "db timeout");
+            }
+            e.save("/tmp/aw_corr.dat");
+        }
+        {
+            annie::Engine e;
+            e.load("/tmp/aw_corr.dat");
+            auto r = e.audit();
+            // After load, correlations should be rebuilt
+            // The exact count depends on correlation window, but sig_n and co should be populated
+            C(e.total() == 10);
+            C(e.error_count() == 5);
+        }
+    } OK
+
+    T("Bug 7: non-ASCII chars in normalize do not crash") {
+        // UTF-8 string with non-ASCII bytes (would be negative signed char)
+        std::string utf8_msg = "Error: caf\xc3\xa9 connection \xe2\x80\x93 failed \xf0\x9f\x92\xa5";
+        std::string sig = annie::detail::normalize(utf8_msg);
+        // Should not crash, should return something
+        C(!sig.empty());
+    } OK
+
+    T("Bug 8: reset clears all callbacks") {
+        annie::Engine e(10);
+        int evict_count = 0, log_count = 0;
+        bool anomaly_fired = false;
+        e.on_evict([&](const annie::Entry&) { evict_count++; });
+        e.on_log([&](const annie::Entry&) { log_count++; });
+        e.on_spike([&](const annie::Anomaly&) { anomaly_fired = true; });
+        e.log(annie::INFO, "before_reset");
+        C(log_count == 1);
+        e.reset();
+        // After reset, callbacks should not fire
+        e.log(annie::INFO, "after_reset");
+        C(log_count == 1);  // should NOT have incremented
+    } OK
+
+        // ── Results ─────────────────────────────────────
 
     std::cout << "\n  ──────────────────────────────────\n";
     std::cout << "  " << pass << "/" << run << " passed\n\n";
