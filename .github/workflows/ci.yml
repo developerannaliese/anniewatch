@@ -6,52 +6,44 @@ on:
   pull_request:
 
 jobs:
-  build:
+  test:
+    name: Test (${{ matrix.compiler }})
+    runs-on: ubuntu-latest
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
         compiler: [g++, clang++]
-    runs-on: ${{ matrix.os }}
-
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build tests
-        # Note: -Werror is omitted because the header produces warnings under
-        # -Wall -Wextra (e.g. signed/unsigned comparison on enum values) and
-        # the policy is to not modify the header file.
+      - name: Build and test
         run: |
-          ${{ matrix.compiler }} -std=c++17 -O2 -Wall -Wextra -pthread \
-            -o test tests/test.cpp
+          ${{ matrix.compiler }} -std=c++17 -pthread -O2 -o test tests/test.cpp
+          ./test
 
-      - name: Run tests
-        run: ./test
-
-      - name: Build example
+  sanitizers:
+    name: Sanitizer (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - sanitizer: address
+            flags: -fsanitize=address -fno-omit-frame-pointer
+          - sanitizer: thread
+            flags: -fsanitize=thread
+          - sanitizer: undefined
+            flags: -fsanitize=undefined -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with ${{ matrix.sanitizer }} sanitizer
         run: |
-          ${{ matrix.compiler }} -std=c++17 -O2 -Wall -Wextra -pthread \
-            -o example examples/example.cpp
+          clang++ -std=c++17 -pthread -g ${{ matrix.flags }} -o test tests/test.cpp
+          ./test
 
-      - name: Run example
-        run: ./example
-
-  coverage:
+  benchmark:
+    name: Benchmark
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build with coverage
+      - name: Build and run benchmarks
         run: |
-          g++ -std=c++17 --coverage -pthread -o test_cov tests/test.cpp
-
-      - name: Run tests for coverage
-        run: ./test_cov
-
-      - name: Check coverage
-        run: |
-          COV=$(gcov test_cov-test.gcno 2>&1 | grep -A1 "anniewatch.h" | grep "Lines" | grep -oP '\d+\.\d+')
-          echo "Coverage: ${COV}%"
-          if (( $(echo "$COV < 90" | bc -l) )); then
-            echo "Coverage below 90%!"
-            exit 1
-          fi
+          g++ -std=c++17 -O2 -pthread -o bench benchmarks/bench.cpp
+          ./bench

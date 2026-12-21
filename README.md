@@ -142,6 +142,29 @@ ANNIE_CATCH_CTX(ex, ctx);                       // file:line + exception + conte
 | Persistence | Save/load to file. Handles messages with newlines and special characters. |
 | File sink | Auto-write entries to a log file with configurable minimum level. |
 
+## Benchmarks
+
+Measured on Apple M-series.
+
+| Operation | Ops | Time | Throughput |
+|---|---|---|---|
+| log(INFO, simple msg) | 100,000 | 38.0ms | 2,631,377 ops/s |
+| log(ERROR, msg + context) | 100,000 | 9,895.6ms | 10,105 ops/s |
+| log(ERROR, complex normalization) | 100,000 | 53,868.2ms | 1,856 ops/s |
+| capture(exception) | 100,000 | 10,286.7ms | 9,721 ops/s |
+| audit() on 10k entries | 1,000 | 18.6ms | 53,789 ops/s |
+| health() on 10k entries | 1,000 | 28.8ms | 34,730 ops/s |
+| search() on 50k entries | 100 | 30.6ms | 3,263 ops/s |
+| errors() on 50k entries | 100 | 123.8ms | 808 ops/s |
+| report.json() | 1,000 | 505.0ms | 1,980 ops/s |
+| log() 4 threads | 100,000 | 49,565.5ms | 2,018 ops/s |
+
+Run benchmarks yourself:
+
+```bash
+g++ -std=c++17 -O2 -pthread -o bench benchmarks/bench.cpp && ./bench
+```
+
 ## Build
 
 ```bash
