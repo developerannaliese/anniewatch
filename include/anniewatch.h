@@ -491,7 +491,9 @@ class Engine {
     struct PendingCallbacks {
         bool has_entry = false;
         Entry entry;
+        std::function<void(const Entry&)> entry_cb;
         std::vector<Anomaly> anomalies;
+        std::function<void(const Anomaly&)> anomaly_cb;
     };
 
     void do_anomaly(const Entry& e, PendingCallbacks& pending) {
@@ -598,13 +600,16 @@ class Engine {
         if (e.level >= ERROR) do_anomaly(e, pending);
 
         do_sink(e);
-        if (cb_entry) { pending.has_entry = true; pending.entry = e; }
+        if (cb_entry) { pending.has_entry = true; pending.entry = e; pending.entry_cb = cb_entry; }
+        if (cb_anomaly) pending.anomaly_cb = cb_anomaly;
         return pending;
     }
 
     void fire_callbacks(PendingCallbacks& pending) {
-        if (pending.has_entry && cb_entry) cb_entry(pending.entry);
-        for (auto& a : pending.anomalies) if (cb_anomaly) cb_anomaly(a);
+        if (pending.has_entry && pending.entry_cb) pending.entry_cb(pending.entry);
+        if (pending.anomaly_cb) {
+            for (auto& a : pending.anomalies) pending.anomaly_cb(a);
+        }
     }
 
 public:
