@@ -1,6 +1,6 @@
 /*
  * anniewatch.h — Embeddable log intelligence for C++
- * Version 1.0
+ * Version 1.1.1
  *
  * One header. Zero dependencies. Drop in and go.
  *
