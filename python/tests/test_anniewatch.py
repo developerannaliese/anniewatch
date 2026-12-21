@@ -392,3 +392,18 @@ class TestTimeseries:
         assert len(ts) >= 1
         total = sum(tp.total for tp in ts)
         assert total == 8
+
+
+class TestTimeseriesZeroWindow:
+    def test_timeseries_zero_window(self):
+        e = Engine()
+        e.log(aw.INFO, "x")
+        ts = e.timeseries(0, 600)
+        assert isinstance(ts, list)
+
+    def test_timeseries_zero_span(self):
+        e = Engine()
+        e.log(aw.INFO, "x")
+        ts = e.timeseries(60, 0)
+        assert isinstance(ts, list)
+        assert len(ts) == 0

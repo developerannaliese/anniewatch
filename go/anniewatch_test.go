@@ -520,3 +520,22 @@ func TestLoadNonexistentFile(t *testing.T) {
 		t.Fatal("expected error for nonexistent file")
 	}
 }
+
+func TestTimeSeriesZeroWindow(t *testing.T) {
+	e := NewEngine(Config{BufferSize: 1000})
+	e.Log(Info, "x")
+	ts := e.TimeSeries(0, 600)
+	if ts == nil {
+		ts = []TimePoint{}
+	}
+	// just verify no panic
+}
+
+func TestTimeSeriesZeroSpan(t *testing.T) {
+	e := NewEngine(Config{BufferSize: 1000})
+	e.Log(Info, "x")
+	ts := e.TimeSeries(60, 0)
+	if ts != nil {
+		t.Fatalf("expected nil for zero span, got %d points", len(ts))
+	}
+}

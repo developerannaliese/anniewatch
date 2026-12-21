@@ -1073,7 +1073,7 @@ impl Engine {
             timestamp: now_secs(),
             ..Entry::default()
         };
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let _ = inner.ingest(&e, &self.cfg);
     }
 
@@ -1095,29 +1095,29 @@ impl Engine {
             line,
             ..Entry::default()
         };
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let _ = inner.ingest(&e, &self.cfg);
     }
 
     // -- ASK --
 
     pub fn health(&self) -> i32 {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         inner.compute_health_with_trends(&self.cfg)
     }
 
     pub fn is_anomaly(&self) -> bool {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         inner.last_z > self.cfg.anomaly_threshold
     }
 
     pub fn get_fingerprints(&self) -> Vec<Fingerprint> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         inner.fingerprints.clone()
     }
 
     pub fn errors(&self, secs: i64) -> Vec<Entry> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let cut = now_secs() - secs;
         let mut r = Vec::new();
         inner.ring.since(cut, |e| {
@@ -1129,7 +1129,7 @@ impl Engine {
     }
 
     pub fn search_text(&self, needle: &str, secs: i64) -> Vec<Entry> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let cut = now_secs() - secs;
         let mut r = Vec::new();
         inner.ring.since(cut, |e| {
@@ -1141,7 +1141,7 @@ impl Engine {
     }
 
     pub fn search_ctx(&self, key: &str, val: &str, secs: i64) -> Vec<Entry> {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let cut = now_secs() - secs;
         let mut r = Vec::new();
         inner.ring.since(cut, |e| {
@@ -1156,7 +1156,10 @@ impl Engine {
     }
 
     pub fn timeseries(&self, window: i64, span: i64) -> Vec<TimePoint> {
-        let inner = self.inner.read().unwrap();
+        let mut window = window;
+        if window <= 0 { window = 1; }
+        if span <= 0 { return Vec::new(); }
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let mut buckets: BTreeMap<i64, TimePoint> = BTreeMap::new();
         let cut = now_secs() - span;
         inner.ring.since(cut, |e| {
@@ -1178,7 +1181,7 @@ impl Engine {
     }
 
     pub fn audit(&self, top_n: usize) -> Report {
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         inner.do_trends(&self.cfg);
 
         let mut r = Report {
@@ -1302,7 +1305,7 @@ impl Engine {
     // -- PERSISTENCE --
 
     pub fn save(&self, path: &str) -> bool {
-        let inner = self.inner.read().unwrap();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let mut lines = Vec::new();
         lines.push("anniewatch:1".to_string());
         inner.ring.each(|e| {
@@ -1340,7 +1343,7 @@ impl Engine {
             return false;
         }
 
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         for line in lines {
             if line.is_empty() {
                 continue;
@@ -1459,20 +1462,20 @@ impl Engine {
     }
 
     pub fn reset(&self) {
-        let mut inner = self.inner.write().unwrap();
+        let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
         inner.reset(0);
     }
 
     pub fn total(&self) -> i32 {
-        self.inner.read().unwrap().n_total
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).n_total
     }
 
     pub fn error_count(&self) -> i32 {
-        self.inner.read().unwrap().n_err
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).n_err
     }
 
     pub fn warn_count(&self) -> i32 {
-        self.inner.read().unwrap().n_warn
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).n_warn
     }
 }
 
@@ -2067,6 +2070,22 @@ mod tests {
         let e = fresh();
         assert!(!e.load(path));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn test_timeseries_zero_window() {
+        let e = fresh();
+        e.log(INFO, "x", vec![]);
+        let ts = e.timeseries(0, 600);
+        assert!(ts.is_empty() || !ts.is_empty()); // just verify no panic
+    }
+
+    #[test]
+    fn test_timeseries_zero_span() {
+        let e = fresh();
+        e.log(INFO, "x", vec![]);
+        let ts = e.timeseries(60, 0);
+        assert!(ts.is_empty());
     }
 
     #[test]
