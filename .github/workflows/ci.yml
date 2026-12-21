@@ -59,6 +59,7 @@ jobs:
       - name: Install and test
         run: |
           cd python
+          pip install -e .
           pip install pytest
           pytest tests/ -v
 
