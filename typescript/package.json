@@ -1,10 +1,10 @@
 {
   "name": "anniewatch",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Log intelligence for JavaScript/TypeScript. Zero dependencies.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "files": ["dist"],
+  "files": ["dist", "README.md"],
   "scripts": {
     "build": "tsc",
     "test": "tsx --test tests/index.test.ts"
