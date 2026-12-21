@@ -629,17 +629,19 @@ class Engine {
     }
 
     void fire_callbacks(PendingCallbacks& pending) {
-        if (pending.has_evict && pending.evict_cb) {
-            static thread_local bool in_evict = false;
-            if (!in_evict) {
-                in_evict = true;
-                pending.evict_cb(pending.evict_entry);
-                in_evict = false;
-            }
+        static thread_local bool in_evict = false;
+        if (pending.has_evict && pending.evict_cb && !in_evict) {
+            in_evict = true;
+            try { pending.evict_cb(pending.evict_entry); } catch (...) {}
+            in_evict = false;
         }
-        if (pending.has_entry && pending.entry_cb) pending.entry_cb(pending.entry);
+        if (pending.has_entry && pending.entry_cb) {
+            try { pending.entry_cb(pending.entry); } catch (...) {}
+        }
         if (pending.anomaly_cb) {
-            for (auto& a : pending.anomalies) pending.anomaly_cb(a);
+            for (auto& a : pending.anomalies) {
+                try { pending.anomaly_cb(a); } catch (...) {}
+            }
         }
     }
 
@@ -729,6 +731,8 @@ public:
     }
 
     std::vector<TimePoint> timeseries(int window = 60, int span = 3600) const {
+        if (window <= 0) window = 1;
+        if (span <= 0) return {};
         std::shared_lock<std::shared_mutex> lk(mx);
         std::map<time_t, TimePoint> bk;
         time_t cut = std::time(nullptr) - span;
@@ -743,6 +747,7 @@ public:
     }
 
     Report audit(int top_n = 10) {
+        if (top_n <= 0) top_n = 10;
         std::lock_guard<std::shared_mutex> lk(mx);
         do_trends();
         Report r;
@@ -1016,7 +1021,10 @@ public:
         int ms = (int)std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - t0).count();
         Context c = ctx; c.push_back({"ms", std::to_string(ms)});
-        if (ms >= threshold) detail::g().log(WARN, name + " slow: " + std::to_string(ms) + "ms", c);
+        if (ms >= threshold) {
+            try { detail::g().log(WARN, name + " slow: " + std::to_string(ms) + "ms", c); }
+            catch (...) {}
+        }
         return ms;
     }
     int elapsed() const {
