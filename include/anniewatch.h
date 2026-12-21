@@ -172,6 +172,11 @@ inline std::string demangle(const char* name) {
 #endif
 }
 
+// --- Safe ctype wrappers (avoid UB with negative char values) ----------
+
+inline bool is_alpha(char c) { return std::isalpha(static_cast<unsigned char>(c)); }
+inline bool is_digit(char c) { return std::isdigit(static_cast<unsigned char>(c)); }
+inline bool is_alnum(char c) { return std::isalnum(static_cast<unsigned char>(c)); }
 // --- Normalize: collapse variable parts so similar errors group --------
 
 inline bool hex(char c) {
@@ -186,9 +191,18 @@ inline std::string normalize(const std::string& m) {
     while (i < n) {
         // JSON blobs
         if (m[i] == '{' && i + 1 < n && m[i + 1] == '"') {
+            int start = i;
             int d = 0;
-            while (i < n) { if (m[i] == '{') d++; else if (m[i] == '}') { d--; if (!d) { i++; break; } } i++; }
-            o += "<JSON>"; continue;
+            int j = i;
+            bool matched = false;
+            while (j < n) {
+                if (m[j] == '{') d++;
+                else if (m[j] == '}') { d--; if (!d) { j++; matched = true; break; } }
+                j++;
+            }
+            if (matched) { o += "<JSON>"; i = j; continue; }
+            // Not matched — just output the '{' and continue
+            o += m[i++]; continue;
         }
         // URLs
         if (i + 8 < n && (m.compare(i, 7, "http://") == 0 || m.compare(i, 8, "https://") == 0)) {
@@ -197,8 +211,8 @@ inline std::string normalize(const std::string& m) {
             continue;
         }
         // File paths
-        if ((m[i] == '/' && i + 1 < n && std::isalpha(m[i + 1])) ||
-            (i + 2 < n && std::isalpha(m[i]) && m[i + 1] == ':' && m[i + 2] == '\\')) {
+        if ((m[i] == '/' && i + 1 < n && is_alpha(m[i + 1])) ||
+            (i + 2 < n && is_alpha(m[i]) && m[i + 1] == ':' && m[i + 2] == '\\')) {
             int s = i;
             while (i < n && m[i] != ' ' && m[i] != '"' && m[i] != '\'' && m[i] != ')') i++;
             int seps = 0;
@@ -207,7 +221,7 @@ inline std::string normalize(const std::string& m) {
             continue;
         }
         // Digits: UUIDs, timestamps, IPs, numbers
-        if (std::isdigit(m[i])) {
+        if (is_digit(m[i])) {
             // UUID
             if (i + 35 < n) {
                 bool ok = true; int c = i;
@@ -221,13 +235,13 @@ inline std::string normalize(const std::string& m) {
             // Timestamp
             if (i + 18 < n && m[i+4] == '-' && m[i+7] == '-') {
                 o += "<TS>"; i += 10;
-                if (i < n && (m[i] == 'T' || m[i] == ' ')) { i++; while (i < n && (std::isdigit(m[i]) || m[i] == ':' || m[i] == '.')) i++; }
+                if (i < n && (m[i] == 'T' || m[i] == ' ')) { i++; while (i < n && (is_digit(m[i]) || m[i] == ':' || m[i] == '.')) i++; }
                 continue;
             }
             // IP
             { int si = i, dots = 0, segs = 0; bool ok = true;
               for (int s = 0; s < 4 && si < n; s++) {
-                  int ns = si; while (si < n && std::isdigit(m[si])) si++;
+                  int ns = si; while (si < n && is_digit(m[si])) si++;
                   if (si - ns == 0 || si - ns > 3) { ok = false; break; }
                   int octet = 0;
                   for (int j = ns; j < si; j++) octet = octet * 10 + (m[j] - '0');
@@ -238,19 +252,19 @@ inline std::string normalize(const std::string& m) {
               if (ok && dots == 3 && segs == 4) { o += "<IP>"; i = si; continue; }
             }
             // Number
-            { int s = i; while (i < n && std::isdigit(m[i])) i++;
+            { int s = i; while (i < n && is_digit(m[i])) i++;
               o += (i - s >= 4) ? "<N>" : m.substr(s, i - s); continue; }
         }
         // Hex strings
-        if (hex(m[i]) && !std::isdigit(m[i]) && i + 15 < n) {
+        if (hex(m[i]) && !is_digit(m[i]) && i + 15 < n) {
             int s = i; while (i < n && hex(m[i])) i++;
             o += (i - s >= 16) ? "<HEX>" : m.substr(s, i - s); continue;
         }
         // Email
-        if (std::isalpha(m[i])) {
+        if (is_alpha(m[i])) {
             int s = i;
-            while (i < n && (std::isalnum(m[i]) || m[i] == '.' || m[i] == '_' || m[i] == '-' || m[i] == '+')) i++;
-            if (i < n && m[i] == '@') { i++; while (i < n && (std::isalnum(m[i]) || m[i] == '.' || m[i] == '-')) i++; o += "<EMAIL>"; continue; }
+            while (i < n && (is_alnum(m[i]) || m[i] == '.' || m[i] == '_' || m[i] == '-' || m[i] == '+')) i++;
+            if (i < n && m[i] == '@') { i++; while (i < n && (is_alnum(m[i]) || m[i] == '.' || m[i] == '-')) i++; o += "<EMAIL>"; continue; }
             o += m.substr(s, i - s); continue;
         }
         o += m[i++];
@@ -414,7 +428,7 @@ class Engine {
         double p = 0;
         double rate = (n_total > 0) ? (double)n_err / n_total : 0;
         if (rate > 0.10) p += 40; else if (rate > 0.05) p += 20; else if (rate > 0.01) p += 10;
-        if (last_z > 3.0) p += 30; else if (last_z > 2.0) p += 15;
+        if (last_z > cfg_.anomaly_threshold) p += 30; else if (last_z > cfg_.anomaly_threshold * 2.0 / 3.0) p += 15;
         p += trending_count * 5;
         return std::max(0, std::min(100, (int)(100 - p)));
     }
@@ -615,7 +629,14 @@ class Engine {
     }
 
     void fire_callbacks(PendingCallbacks& pending) {
-        if (pending.has_evict && pending.evict_cb) pending.evict_cb(pending.evict_entry);
+        if (pending.has_evict && pending.evict_cb) {
+            static thread_local bool in_evict = false;
+            if (!in_evict) {
+                in_evict = true;
+                pending.evict_cb(pending.evict_entry);
+                in_evict = false;
+            }
+        }
         if (pending.has_entry && pending.entry_cb) pending.entry_cb(pending.entry);
         if (pending.anomaly_cb) {
             for (auto& a : pending.anomalies) pending.anomaly_cb(a);
@@ -812,6 +833,9 @@ public:
         return true;
     }
 
+    // Note: on_evict is not fired during load() — this is intentional.
+    // load() bulk-loads historical data and eviction callbacks during load
+    // don't make practical sense.
     bool load(const std::string& path) {
         std::lock_guard<std::shared_mutex> lk(mx);
         std::ifstream f(path, std::ios::binary);
@@ -826,19 +850,28 @@ public:
             time_t ts; int lvl, mlen;
             ss >> ts; ss.ignore(1); ss >> lvl; ss.ignore(1); ss >> mlen; ss.ignore(1);
             if (lvl < 0 || lvl > 4) continue;
+            if (!ss || mlen < 0 || mlen > 1000000) continue;
             std::string msg(mlen, ' '); ss.read(&msg[0], mlen); ss.ignore(1);
+            if (!ss) continue;
             msg = unesc_persist(msg);
             int cn; ss >> cn;
+            if (!ss || cn < 0 || cn > 10000) continue;
             Context ctx;
+            bool ctx_ok = true;
             for (int i = 0; i < cn; i++) {
                 ss.ignore(1); int kl; ss >> kl; ss.ignore(1);
+                if (!ss || kl < 0 || kl > 1000000) { ctx_ok = false; break; }
                 std::string k(kl, ' '); ss.read(&k[0], kl); ss.ignore(1);
+                if (!ss) { ctx_ok = false; break; }
                 k = unesc_persist(k);
                 int vl; ss >> vl; ss.ignore(1);
+                if (!ss || vl < 0 || vl > 1000000) { ctx_ok = false; break; }
                 std::string v(vl, ' '); ss.read(&v[0], vl);
+                if (!ss) { ctx_ok = false; break; }
                 v = unesc_persist(v);
                 ctx.push_back({k, v});
             }
+            if (!ctx_ok) continue;
             Entry e; e.level = (Level)lvl; e.message = msg; e.ctx = ctx;
             e.signature = detail::normalize(msg); e.timestamp = ts;
             ring.push(e); n_total++;
@@ -855,6 +888,23 @@ public:
                 if (!g.count) { g.signature = e.signature; g.sample = e.message; g.first_seen = ts; g.worst = e.level; }
                 g.last_seen = ts; g.count++;
                 if (e.level > g.worst) g.worst = e.level;
+                // Rebuild correlation state
+                time_t now = e.timestamp;
+                while (!recent_sigs.empty() && recent_sigs.front().first < now - cfg_.correlation_window_secs)
+                    recent_sigs.pop_front();
+                for (auto& rs : recent_sigs)
+                    if (rs.second != e.signature) co[rs.second][e.signature]++;
+                recent_sigs.push_back({now, e.signature});
+                sig_n[e.signature]++;
+                // Rebuild escalation state
+                auto wit = sig_worst.find(e.signature);
+                if (wit == sig_worst.end()) sig_worst[e.signature] = e.level;
+                else if (e.level > wit->second) wit->second = e.level;
+            }
+            if (e.level >= ERROR) {
+                // Rebuild err_min for anomaly detection
+                time_t m = e.timestamp - (e.timestamp % 60);
+                err_min[m]++;
             }
         }
         return true;
@@ -869,6 +919,9 @@ public:
         t_first = t_last = 0; last_z = 0; last_fingerprint = 0;
         ema = detail::EMA(0.3); zscore = detail::ZScore(60);
         fingerprints.clear();
+        cb_entry = nullptr;
+        cb_anomaly = nullptr;
+        cb_evict = nullptr;
     }
 
     int total() const { std::shared_lock<std::shared_mutex> lk(mx); return n_total; }
