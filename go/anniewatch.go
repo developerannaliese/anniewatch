@@ -870,6 +870,12 @@ func (e *Engine) SearchContext(key, val string, secs int) []Entry {
 
 // TimeSeries returns bucketed counts.
 func (e *Engine) TimeSeries(window, span int) []TimePoint {
+	if window <= 0 {
+		window = 1
+	}
+	if span <= 0 {
+		return nil
+	}
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	buckets := make(map[int64]*TimePoint)

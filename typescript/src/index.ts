@@ -724,6 +724,8 @@ export class Engine {
   }
 
   timeseries(window = 60, span = 3600): TimePoint[] {
+    if (window <= 0) window = 1;
+    if (span <= 0) return [];
     const bk = new Map<number, TimePoint>();
     const cut = nowSecs() - span;
     this.ring.since(cut, (e) => {

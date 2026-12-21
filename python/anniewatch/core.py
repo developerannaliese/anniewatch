@@ -620,6 +620,10 @@ class Engine:
 
     def timeseries(self, window=60, span=3600):
         """Return bucketed time series of counts."""
+        if window <= 0:
+            window = 1
+        if span <= 0:
+            return []
         with self._lock:
             cut = time.time() - span
             buckets = {}

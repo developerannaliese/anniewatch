@@ -331,3 +331,20 @@ describe("levelStr", () => {
     assert.equal(aw.levelStr(aw.FATAL), "FATAL");
   });
 });
+
+describe("timeseries zero window", () => {
+  it("does not crash with window=0", () => {
+    const engine = aw.create();
+    engine.log(aw.INFO, "x");
+    const ts = engine.timeseries(0, 600);
+    assert.ok(Array.isArray(ts));
+  });
+
+  it("returns empty with span=0", () => {
+    const engine = aw.create();
+    engine.log(aw.INFO, "x");
+    const ts = engine.timeseries(60, 0);
+    assert.ok(Array.isArray(ts));
+    assert.equal(ts.length, 0);
+  });
+});
